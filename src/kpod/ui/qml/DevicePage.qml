@@ -53,6 +53,7 @@ Kirigami.ScrollablePage {
             Layout.margins: Kirigami.Units.largeSpacing
             columns: 2
             columnSpacing: Kirigami.Units.largeSpacing
+            rowSpacing: Kirigami.Units.smallSpacing
             enabled: !page.syncingHere
 
             Controls.Label {
@@ -162,6 +163,7 @@ Kirigami.ScrollablePage {
         signal picked(string id)
 
         Layout.fillWidth: true
+        padding: Kirigami.Units.mediumSpacing  // as the sidebar's library picker
         down: menu.visible
         onClicked: menu.open()
         Accessible.name: currentLabel

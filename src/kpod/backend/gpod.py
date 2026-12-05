@@ -93,6 +93,7 @@ def _load():
         "itdb_track_remove": (None, [POINTER(Track)]),
         "itdb_cp_track_to_ipod": (c_int, [POINTER(Track), c_char_p, POINTER(POINTER(_GError))]),
         "itdb_filename_on_ipod": (c_void_p, [POINTER(Track)]),
+        "itdb_track_set_thumbnails_from_data": (c_int, [POINTER(Track), c_char_p, ctypes.c_size_t]),
         "itdb_playlist_mpl": (POINTER(Playlist), [POINTER(Database)]),
         "itdb_playlist_new": (POINTER(Playlist), [c_char_p, c_int]),
         "itdb_playlist_add": (None, [POINTER(Database), POINTER(Playlist), c_int32]),
@@ -178,8 +179,12 @@ class IpodDatabase:
         return next((t for t in self.tracks() if self.ipod_path(t) == ipod_path), None)
 
     def add_track(self, file: Path, *, title: str, artist: str, album: str, track_nr: int,
-                  length_ms: int, bitrate: int, samplerate: int, codec: str, year: int = 0) -> str:
-        """Copy `file` to the iPod and add it to the database; returns its ipod_path."""
+                  length_ms: int, bitrate: int, samplerate: int, codec: str, year: int = 0,
+                  artwork: bytes | None = None) -> str:
+        """Copy `file` to the iPod and add it to the database; returns its ipod_path.
+
+        `artwork` is an image (JPEG/PNG...), scaled by libgpod to the iPod's formats on write().
+        """
         track = _lib.itdb_track_new()
         t = track.contents
         for field, value in (("title", title), ("artist", artist), ("album", album),
@@ -191,11 +196,22 @@ class IpodDatabase:
         t.samplerate, t.size, t.mediatype = samplerate, file.stat().st_size, MEDIATYPE_AUDIO
         _lib.itdb_track_add(self._db, track, -1)
         _lib.itdb_playlist_add_track(_lib.itdb_playlist_mpl(self._db), track, -1)
+        if artwork:
+            self.set_artwork(track, artwork)
         error = POINTER(_GError)()
         if not _lib.itdb_cp_track_to_ipod(track, str(file).encode(), ctypes.byref(error)):
             self._forget(track)
             _check(False, error)
         return self.ipod_path(track)
+
+    @staticmethod
+    def has_artwork(track) -> bool:
+        return track.contents.has_artwork == 1  # 1: has artwork, 2 (or 0): none
+
+    @staticmethod
+    def set_artwork(track, image: bytes) -> bool:
+        """Attach a cover image to the track (False if libgpod can't decode it)."""
+        return bool(_lib.itdb_track_set_thumbnails_from_data(track, image, len(image)))
 
     def remove_track(self, track) -> None:
         """Remove from the database and playlists, and delete its file."""

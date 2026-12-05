@@ -111,6 +111,8 @@ class Plan:
     add: list[Song]  # new songs, or songs to convert again
     remove: list[str]  # song ids in the manifest that are no longer picked
     stray: int = 0  # iPod tracks not put there by Kpod (removed too)
+    repair: bool = False  # the iPod's database must be signed again (see repair_sysinfo)
+    covers: list[Song] = field(default_factory=list)  # songs on the iPod still without cover art
 
 
 def _fingerprint(song: Song, fmt: str, kind: str) -> str:
@@ -144,12 +146,18 @@ def make_plan(device: Device, client: SubsonicClient, settings: DeviceSettings) 
     wanted = {s.id for s in songs}
     add = [s for s in songs if known.get(s.id, {}).get("format") != _fingerprint(s, fmt, device.kind)]
     remove = [song_id for song_id in known if song_id not in wanted]
-    stray = 0
+    stray, repair, covers = 0, False, []
     if device.kind == "ipod" and (Path(device.mount) / "iPod_Control" / "iTunes" / "iTunesDB").exists():
         paths = {entry["path"] for entry in known.values()}
+        adding = {s.id for s in add}
         with IpodDatabase(device.mount) as db:
-            stray = sum(1 for t in db.tracks() if db.ipod_path(t) not in paths)
-    return Plan(songs, playlists, add, remove, stray)
+            tracks = {db.ipod_path(t): t for t in db.tracks()}
+            stray = sum(1 for path in tracks if path not in paths)
+            covers = [s for s in songs if s.cover_art and s.id in known and s.id not in adding
+                      and not known[s.id].get("no_cover")  # the server had none
+                      and (track := tracks.get(known[s.id]["path"])) and not db.has_artwork(track)]
+        repair = device.usb_product in SIGNED_MODELS and not is_signed(device.mount)
+    return Plan(songs, playlists, add, remove, stray, repair, covers)
 
 
 # -- targets ----------------------------------------------------------------------
@@ -176,7 +184,10 @@ class UsbTarget:
     def remove_stray(self, known_paths: set[str]) -> int:
         return 0  # on a plain drive, only files listed in the manifest are touched
 
-    def add(self, song: Song, file: Path, codec: str | None, taken: set[str]) -> str:
+    def set_cover(self, path: str, cover: bytes) -> bool:
+        return False  # files keep the covers embedded by the server, if any
+
+    def add(self, song: Song, file: Path, codec: str | None, taken: set[str], cover: bytes | None) -> str:
         folder = Path("Music") / safe_name(song.artist or "Unknown artist") / safe_name(
             song.album or "Unknown album")
         stem = safe_name(f"{song.track:02d} {song.title}" if song.track else song.title)
@@ -218,10 +229,41 @@ class UsbTarget:
         pass
 
 
+# The firmware of these iPods ignores an iTunesDB without a hash58 signature. libgpod signs it
+# only if SysInfo gives a model it knows and the FireWire GUID, which a reformatted iPod lacks.
+# The model number only selects the signature here: any Classic's will do.
+SIGNED_MODELS = {"1261": "xB029"}  # USB product id -> model number (iPod Classic)
+
+
+def repair_sysinfo(device: Device) -> None:
+    """Add the FireWire GUID (= USB serial) and model to an iPod's SysInfo if missing."""
+    path = Path(device.mount) / "iPod_Control" / "Device" / "SysInfo"
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        text = ""
+    missing = []
+    if "FirewireGuid:" not in text and re.fullmatch(r"[0-9A-Fa-f]{16}", device.usb_serial):
+        missing.append(f"FirewireGuid: 0x{device.usb_serial}")
+    if "ModelNumStr:" not in text and device.usb_product in SIGNED_MODELS:
+        missing.append(f"ModelNumStr: {SIGNED_MODELS[device.usb_product]}")
+    if missing:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + ("" if not text or text.endswith("\n") else "\n") + "\n".join(missing) + "\n")
+
+
+def is_signed(mount: str) -> bool:
+    """True if the iTunesDB carries a hash58 signature (bytes 0x58-0x6b of the header)."""
+    with open(Path(mount) / "iPod_Control" / "iTunes" / "iTunesDB", "rb") as f:
+        return any(f.read(0x6C)[0x58:])
+
+
 class IpodTarget:
     """Tracks and playlists in the iPod's iTunesDB (files under iPod_Control/Music)."""
 
     def __init__(self, device: Device):
+        self.device = device
+        repair_sysinfo(device)
         self.db = IpodDatabase(device.mount)
 
     def __enter__(self):
@@ -236,11 +278,16 @@ class IpodTarget:
             self.db.remove_track(track)
         return len(stray)
 
-    def add(self, song: Song, file: Path, codec: str | None, taken: set[str]) -> str:
+    def add(self, song: Song, file: Path, codec: str | None, taken: set[str], cover: bytes | None) -> str:
         return self.db.add_track(
             file, title=song.title, artist=song.artist, album=song.album, track_nr=song.track,
             length_ms=song.duration * 1000, bitrate=BITRATES.get(codec, song.bit_rate),
-            samplerate=min(song.sampling_rate or 44100, IPOD_MAX_RATE), codec=codec or song.suffix)
+            samplerate=min(song.sampling_rate or 44100, IPOD_MAX_RATE), codec=codec or song.suffix,
+            artwork=cover)
+
+    def set_cover(self, path: str, cover: bytes) -> bool:
+        track = self.db.find(path)
+        return bool(track) and self.db.set_artwork(track, cover)
 
     def remove(self, path: str) -> None:
         if track := self.db.find(path):
@@ -252,6 +299,9 @@ class IpodTarget:
 
     def commit(self) -> None:
         self.db.write()
+        if self.device.usb_product in SIGNED_MODELS and not is_signed(self.device.mount):
+            raise SyncError(f"{self.device.name}: the music database could not be signed, "
+                            "the iPod would not show the songs")
 
 
 # -- sync ---------------------------------------------------------------------------
@@ -261,6 +311,7 @@ class IpodTarget:
 class Result:
     added: int = 0
     removed: int = 0
+    covers: int = 0  # covers added to songs already on the device
     failed: list[str] = field(default_factory=list)  # "Title: reason"
     cancelled: bool = False
 
@@ -274,7 +325,8 @@ def sync_device(device: Device, client: SubsonicClient, settings: DeviceSettings
     manifest = load_manifest(device)
     songs = manifest["songs"]
     result = Result()
-    total = len(plan.remove) + len(plan.add)
+    total = len(plan.remove) + len(plan.covers) + len(plan.add)
+    covers = CoverFetcher(client) if device.kind == "ipod" else None
     target_type = IpodTarget if device.kind == "ipod" else UsbTarget
     with (target_type(device) as target, tempfile.TemporaryDirectory(prefix="kpod-sync-") as tmp,
           ThreadPoolExecutor(settings.parallel, thread_name_prefix="kpod-sync") as pool):
@@ -289,7 +341,7 @@ def sync_device(device: Device, client: SubsonicClient, settings: DeviceSettings
                     return
                 workdir = Path(tempfile.mkdtemp(dir=tmp))
                 pending.append((song, workdir, pool.submit(_prepare, client, song, settings.format,
-                                                           device.kind, workdir)))
+                                                           device.kind, workdir, covers)))
 
         try:
             on_progress(0, total, "Removing songs…")
@@ -297,8 +349,16 @@ def sync_device(device: Device, client: SubsonicClient, settings: DeviceSettings
             for song_id in plan.remove:
                 target.remove(songs.pop(song_id)["path"])
                 result.removed += 1
+            for done, song in enumerate(plan.covers, start=len(plan.remove)):
+                on_progress(done, total, f"Cover: {song.artist} — {song.album}")
+                if cancel.is_set():
+                    break
+                if (cover := covers.get(song.cover_art)) and target.set_cover(songs[song.id]["path"], cover):
+                    result.covers += 1
+                else:
+                    songs[song.id]["no_cover"] = True
             fill()
-            done = len(plan.remove)
+            done = len(plan.remove) + len(plan.covers)
             while pending:
                 song, workdir, future = pending.popleft()
                 on_progress(done, total, f"{song.artist} — {song.title}")
@@ -308,17 +368,19 @@ def sync_device(device: Device, client: SubsonicClient, settings: DeviceSettings
                     pending.appendleft((song, workdir, future))
                     break
                 try:
-                    file, codec = future.result()
+                    file, codec, cover = future.result()
                     if old := songs.pop(song.id, None):  # format changed: replace
                         target.remove(old["path"])
                     if file.stat().st_size + RESERVE > shutil.disk_usage(device.mount).free:
                         raise OSError(f"{device.name} is full")
-                    path = target.add(song, file, codec, {e["path"] for e in songs.values()})
+                    path = target.add(song, file, codec, {e["path"] for e in songs.values()}, cover)
                 except (SubsonicError, SyncError) as e:
                     result.failed.append(f"{song.title}: {e}")
                 else:
                     fingerprint = _fingerprint(song, settings.format, device.kind)
                     songs[song.id] = {"path": path, "format": fingerprint}
+                    if covers and not cover:
+                        songs[song.id]["no_cover"] = True
                     result.added += 1
                     if result.added % CHECKPOINT == 0:
                         target.commit()
@@ -339,9 +401,9 @@ def sync_device(device: Device, client: SubsonicClient, settings: DeviceSettings
     return result
 
 
-def _prepare(client: SubsonicClient, song: Song, fmt: str, kind: str,
-             workdir: Path) -> tuple[Path, str | None]:
-    """Download and convert if needed, in workdir (pool thread). Returns (file, codec)."""
+def _prepare(client: SubsonicClient, song: Song, fmt: str, kind: str, workdir: Path,
+             covers: "CoverFetcher | None") -> tuple[Path, str | None, bytes | None]:
+    """Download and convert if needed, in workdir (pool thread). Returns (file, codec, cover)."""
     codec, suffix = output(song, fmt, kind)
     source = workdir / f"source.{song.suffix or 'bin'}"
     final = workdir / f"song.{suffix}"
@@ -352,4 +414,32 @@ def _prepare(client: SubsonicClient, song: Song, fmt: str, kind: str,
         source.unlink()
     else:
         source.replace(final)
-    return final, codec
+    return final, codec, covers.get(song.cover_art) if covers else None
+
+
+class CoverFetcher:
+    """Cover images for the iPod, fetched once per album (thread-safe, last few kept)."""
+
+    SIZE = 600  # libgpod scales down to the iPod's formats (up to 320 px on a Classic)
+    KEEP = 16
+
+    def __init__(self, client: SubsonicClient):
+        self.client = client
+        self._cache: dict[str, bytes | None] = {}
+        self._lock = threading.Lock()
+
+    def get(self, cover_id: str) -> bytes | None:
+        if not cover_id:
+            return None
+        with self._lock:
+            if cover_id in self._cache:
+                return self._cache[cover_id]
+        try:
+            data = self.client.cover_art(cover_id, self.SIZE)
+        except SubsonicError:
+            data = None  # no cover: the song is synced without
+        with self._lock:
+            self._cache[cover_id] = data
+            while len(self._cache) > self.KEEP:
+                del self._cache[next(iter(self._cache))]
+        return data

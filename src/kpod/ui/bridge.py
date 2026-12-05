@@ -263,6 +263,10 @@ class Backend(QObject):
                 parts.append(f"copy {len(plan.add)} song(s)")
             if plan.remove or plan.stray:
                 parts.append(f"remove {len(plan.remove) + plan.stray} song(s)")
+            if plan.covers:
+                parts.append(f"add covers to {len(plan.covers)} song(s)")
+            if plan.repair:
+                parts.append("repair the music database")
             self.syncPlanReady.emit(device_id, ", ".join(parts).capitalize())
 
         self._run(lambda: make_plan(device, client, settings), summary)
@@ -312,6 +316,8 @@ class Backend(QObject):
         if isinstance(result, Result):
             message = f"{'Sync cancelled' if result.cancelled else 'Sync done'}: " \
                       f"{result.added} copied, {result.removed} removed"
+            if result.covers:
+                message += f", {result.covers} cover(s) added"
             if result.failed:
                 message += f", {len(result.failed)} failed ({result.failed[0]})"
         else:

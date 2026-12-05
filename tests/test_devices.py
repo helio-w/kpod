@@ -30,6 +30,8 @@ def system(tmp_path):
     usb = sys / "devices/usb1/1-1"
     (usb / "host0/block/sdd/sdd1").mkdir(parents=True)
     (usb / "idVendor").write_text("05ac\n")
+    (usb / "idProduct").write_text("1261\n")
+    (usb / "serial").write_text("000A270021414D71\n")
     (sys / "class/block").mkdir(parents=True)
     (sys / "class/block/sdd1").symlink_to(usb / "host0/block/sdd/sdd1")
     mountinfo = tmp_path / "mountinfo"
@@ -42,6 +44,8 @@ def test_find_devices(system):
     assert [(d.id, d.name, d.kind) for d in devices] == [
         ("blank-uuid", "BLANK", "ipod"), ("ipod-uuid", "iPod de Moi", "ipod"), ("stick-uuid", "STICK", "usb")]
     assert devices[1].mount == str(system["media"] / "iPod de Moi")
+    assert (devices[0].usb_product, devices[0].usb_serial) == ("1261", "000A270021414D71")
+    assert devices[2].usb_serial == ""  # not an Apple device
 
 
 def test_no_mountinfo(tmp_path):

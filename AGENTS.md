@@ -70,7 +70,11 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   Songs are downloaded (`SubsonicClient.download`, original file) and converted by a
   `ThreadPoolExecutor` (`parallel` workers, at most 2 x `parallel` songs ahead, each in its own dir of
   a local `tempfile.TemporaryDirectory`), then written to the device in order by the sync thread
-  (libgpod isn't thread-safe) and deleted locally. Lossy sources are only
+  (libgpod isn't thread-safe) and deleted locally.
+  iPod covers: `CoverFetcher` (one download per album, small cache) feeds
+  `itdb_track_set_thumbnails_from_data`; libgpod scales them (gdk-pixbuf) and writes the
+  `iPod_Control/Artwork` files on `write()`. Tracks without artwork are planned as `Plan.covers`;
+  songs whose album has no cover are marked `no_cover` in the manifest so they aren't retried. Lossy sources are only
   re-encoded when the device can't play them. The manifest (and iPod DB) are saved every
   `CHECKPOINT` songs and in a `finally`, so cancel/unplug/full leave a consistent device.
 - `Backend` polls `find_devices()` every 3 s; sync runs on its own thread (`syncDevice`,
@@ -110,7 +114,10 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   `gpod-1.0/gpod/itdb.h`; `test_gpod.py` compiles a C program to check the offsets. Strings set on
   tracks must be `g_strdup`ed (libgpod frees them). Recent iPods (Classic, nano 3G+) need a signed
   DB: libgpod reads the FireWire GUID from `iPod_Control/Device/SysInfo(Extended)` and fails with
-  "Couldn't find the iPod firewire ID" without it.
+  "Couldn't find the iPod firewire ID" without it. **But** with an unknown model (a reformatted iPod
+  has an empty `SysInfo`) it silently writes an unsigned DB, which the firmware ignores (sync
+  "works", no music). `sync.repair_sysinfo()` adds the GUID (= the iPod's USB serial, from sysfs)
+  and a model number for known USB products, and `IpodTarget.commit()` checks the hash58 bytes.
 - **Re-exports shadow modules**: `kpod.backend.sync` is the module because the function is named
   `sync_device`; a function named like its module would replace it as a package attribute (and
   break `monkeypatch.setattr("kpod.backend.sync.X")`).

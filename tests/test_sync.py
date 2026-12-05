@@ -11,7 +11,7 @@ import pytest
 
 from kpod.backend import Device, DeviceSettings, Pin, make_plan, sync_device
 from kpod.backend import gpod
-from kpod.backend.sync import output, safe_name
+from kpod.backend.sync import SyncError, is_signed, output, safe_name
 from kpod.backend.subsonic import Song
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
@@ -169,3 +169,76 @@ def test_cancel_with_parallel_downloads(client, stick, no_temp_leftovers):
     assert result.cancelled and result.added == 10
     manifest = json.loads((Path(stick.mount) / ".kpod/manifest.json").read_text())
     assert len(manifest["songs"]) == 10
+
+
+@pytest.mark.skipif(not gpod.available(), reason="libgpod not installed")
+def test_reformatted_ipod_classic_gets_a_signed_database(client, tmp_path):
+    """A wiped iPod has an empty SysInfo: the GUID comes from the USB serial."""
+    mount = tmp_path / "ipod"
+    (mount / "iPod_Control/Device").mkdir(parents=True)
+    (mount / "iPod_Control/Device/SysInfo").write_text("")
+    ipod = Device("u3", "IPOD", str(mount), "ipod", usb_product="1261", usb_serial="000A270021414D71")
+    unknown = Device("u3", "IPOD", str(mount), "ipod")  # as before the fix: no USB information
+    sync_device(unknown, client, DeviceSettings("mp3_320", [ALBUM2]))
+    assert not is_signed(str(mount))  # what libgpod silently did
+
+    plan = make_plan(ipod, client, DeviceSettings("mp3_320", [ALBUM2]))
+    assert plan.add == [] and plan.repair  # nothing to copy, but still work to do
+    result = sync_device(ipod, client, DeviceSettings("mp3_320", [ALBUM2]))
+    assert result.added == 0 and is_signed(str(mount))
+    assert not make_plan(ipod, client, DeviceSettings("mp3_320", [ALBUM2])).repair
+    sysinfo = (mount / "iPod_Control/Device/SysInfo").read_text()
+    assert "FirewireGuid: 0x000A270021414D71" in sysinfo and "ModelNumStr: xB029" in sysinfo
+
+
+@pytest.mark.skipif(not gpod.available(), reason="libgpod not installed")
+@pytest.mark.filterwarnings("ignore:.*g_error_new_valist")  # libgpod's error has no GError domain
+def test_unsigned_database_is_an_error(client, tmp_path):
+    mount = tmp_path / "ipod"
+    (mount / "iPod_Control/Device").mkdir(parents=True)
+    (mount / "iPod_Control/Device/SysInfo").write_text("")
+    ipod = Device("u4", "IPOD", str(mount), "ipod", usb_product="1261", usb_serial="")  # no GUID
+    with pytest.raises((SyncError, gpod.GpodError)):
+        sync_device(ipod, client, DeviceSettings("mp3_320", [ALBUM2]))
+
+
+@pytest.mark.skipif(not gpod.available(), reason="libgpod not installed")
+def test_ipod_covers(client, server, tmp_path):
+    mount = tmp_path / "ipod"
+    (mount / "iPod_Control/Device").mkdir(parents=True)
+    (mount / "iPod_Control/Device/SysInfo").write_text("ModelNumStr: xB029\nFirewireGuid: 0x000A270021414D71\n")
+    ipod = Device("u5", "iPod", str(mount), "ipod", "1261", "000A270021414D71")
+    settings = DeviceSettings("mp3_320", [ALBUM2])
+
+    def artwork() -> list[bool]:
+        with gpod.IpodDatabase(mount) as db:
+            return [db.has_artwork(t) for t in db.tracks()]
+
+    result = sync_device(ipod, client, settings)
+    assert result.added == 3 and artwork() == [True] * 3
+    assert len(server.calls("getCoverArt")) == 1  # one album, one download
+    assert list((mount / "iPod_Control/Artwork").glob("*.ithmb"))
+
+    # Songs synced before covers were supported get theirs on the next sync.
+    with gpod.IpodDatabase(mount) as db:
+        for track in db.tracks():
+            track.contents.has_artwork = 2
+        db.write()
+    plan = make_plan(ipod, client, settings)
+    assert len(plan.covers) == 3 and plan.add == []
+    assert sync_device(ipod, client, settings).covers == 3 and artwork() == [True] * 3
+    assert make_plan(ipod, client, settings).covers == []
+
+
+@pytest.mark.skipif(not gpod.available(), reason="libgpod not installed")
+def test_ipod_song_without_cover(client, server, tmp_path):
+    for song in server.songs["2"]:
+        song["coverArt"] = "missing"  # the server answers with an error
+    mount = tmp_path / "ipod"
+    (mount / "iPod_Control/Device").mkdir(parents=True)
+    (mount / "iPod_Control/Device/SysInfo").write_text("ModelNumStr: xB029\nFirewireGuid: 0x000A270021414D71\n")
+    ipod = Device("u6", "iPod", str(mount), "ipod", "1261", "000A270021414D71")
+    settings = DeviceSettings("mp3_320", [ALBUM2])
+    assert sync_device(ipod, client, settings).added == 3
+    plan = make_plan(ipod, client, settings)
+    assert plan.add == [] and plan.covers == []  # not retried on every sync

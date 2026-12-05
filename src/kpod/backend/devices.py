@@ -23,6 +23,8 @@ class Device:
     name: str
     mount: str
     kind: str  # "ipod" or "usb"
+    usb_product: str = ""  # USB product id of Apple devices, e.g. "1261" (iPod Classic)
+    usb_serial: str = ""  # an iPod's USB serial number is its FireWire GUID
 
 
 def formats_for(kind: str) -> list[str]:
@@ -38,18 +40,21 @@ def _unescape(path: str) -> str:
     return path.encode().decode("unicode_escape").encode("latin-1").decode()
 
 
-def _is_apple(source: str, sysfs: Path) -> bool:
-    """True if the block device sits on an Apple USB device (an iPod, even freshly formatted)."""
+def _apple_usb(source: str, sysfs: Path) -> tuple[str, str] | None:
+    """(product id, serial) if the block device sits on an Apple USB device (an iPod, even
+    freshly formatted), else None."""
     node = sysfs / "class" / "block" / Path(source).name
     try:
         node = node.resolve()
     except OSError:
-        return False
+        return None
     for parent in node.parents:
-        vendor = parent / "idVendor"
-        if vendor.exists():
-            return vendor.read_text().strip() == "05ac"
-    return False
+        if (parent / "idVendor").exists():
+            if (parent / "idVendor").read_text().strip() != "05ac":
+                return None
+            read = lambda name: (parent / name).read_text().strip() if (parent / name).exists() else ""
+            return read("idProduct"), read("serial")
+    return None
 
 
 def find_devices(mountinfo: Path = Path("/proc/self/mountinfo"), media: Path | None = None,
@@ -73,8 +78,10 @@ def find_devices(mountinfo: Path = Path("/proc/self/mountinfo"), media: Path | N
         source = after.split()[1] if len(after.split()) > 1 else ""
         if mount.parent != media or source not in uuids:
             continue
-        ipod = (mount / "iPod_Control").is_dir() or _is_apple(source, sysfs)
-        devices.append(Device(uuids[source], mount.name, str(mount), "ipod" if ipod else "usb"))
+        apple = _apple_usb(source, sysfs)
+        ipod = apple is not None or (mount / "iPod_Control").is_dir()
+        product, serial = apple or ("", "")
+        devices.append(Device(uuids[source], mount.name, str(mount), "ipod" if ipod else "usb", product, serial))
     return sorted(devices, key=lambda d: d.name.casefold())
 
 

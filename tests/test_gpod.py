@@ -17,7 +17,8 @@ PROGRAM = r"""
 #define T(f) printf("Track.%s %zu\n", #f, offsetof(Itdb_Track, f));
 int main(void) {
   T(title) T(ipod_path) T(albumartist) T(id) T(size) T(tracklen) T(track_nr) T(bitrate) T(samplerate)
-  T(year) T(time_added) T(transferred) T(dbid) T(samplerate2) T(dbid2) T(samplecount) T(mediatype)
+  T(year) T(time_added) T(transferred) T(dbid) T(samplerate2) T(has_artwork) T(dbid2) T(samplecount)
+  T(mediatype)
   printf("Playlist.name %zu\nPlaylist.members %zu\n", offsetof(Itdb_Playlist, name),
          offsetof(Itdb_Playlist, members));
   printf("Database.tracks %zu\nDatabase.playlists %zu\n", offsetof(Itdb_iTunesDB, tracks),
