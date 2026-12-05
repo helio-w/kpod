@@ -44,6 +44,9 @@ class DataclassListModel(QAbstractListModel):
     def search_key(self, row: int) -> str:
         return self._keys[row]
 
+    def items(self) -> list:
+        return list(self._items)
+
     def set_items(self, items: list) -> None:
         self.beginResetModel()
         self._items = list(items)
@@ -81,10 +84,16 @@ class FilterModel(QSortFilterProxyModel):
         self.beginFilterChange()
         self._text = text
         self._terms = query_terms(text)
-        self.invalidateRowsFilter()
+        self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
         self.filterTextChanged.emit()
 
     def filterAcceptsRow(self, row, parent):
         if not self._terms:
             return True
         return matches(self.sourceModel().search_key(row), self._terms)
+
+    def items(self) -> list:
+        """Source items currently accepted, in view order."""
+        source = self.sourceModel()
+        return [source._items[self.mapToSource(self.index(row, 0)).row()]
+                for row in range(self.rowCount())]

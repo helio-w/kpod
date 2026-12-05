@@ -16,6 +16,7 @@ is built against, hence the venv with system site packages:
 uv venv --system-site-packages --python /usr/bin/python3
 uv sync
 uv run kpod
+uv run pytest   # tests (offscreen, with a fake Navidrome server)
 ```
 
 The server URL and username are stored in `~/.config/kpod/config.json`; the

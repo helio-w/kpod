@@ -22,6 +22,8 @@ Kirigami.ScrollablePage {
     property string pinKind
     property string pinId
     property string pinCover
+    // Lists of songs get a "Play" action (plays the filtered list).
+    property bool playable: false
     readonly property bool pinned: pinKind !== "" && backend.pinnedKeys.includes(`${pinKind}:${pinId}`)
 
     readonly property FilterModel filterModel: FilterModel {
@@ -31,6 +33,13 @@ Kirigami.ScrollablePage {
     actions: [
         Kirigami.Action {
             displayComponent: Controls.BusyIndicator { running: backend.busy; visible: running }
+        },
+        Kirigami.Action {
+            visible: page.playable
+            enabled: list.count > 0
+            text: qsTr("Play")
+            icon.name: "media-playback-start"
+            onTriggered: backend.player.playList(page.filterModel, 0)
         },
         Kirigami.Action {
             visible: page.pinKind !== ""

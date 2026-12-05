@@ -92,6 +92,24 @@ Kirigami.ApplicationWindow {
         return [format.trim(), bitRate > 0 ? `${bitRate} kbps` : ""].filter(x => x).join(" · ")
     }
 
+    // Height shared by the sidebar's bottom bar and the player bar, so they
+    // line up as one bar along the bottom of the window.
+    readonly property real bottomBarHeight: Kirigami.Units.gridUnit * 3
+
+    // The player bar sits under the pages, right of the sidebar.
+    pageStack.anchors.bottomMargin: playerBar.visible ? playerBar.height : 0
+
+    PlayerBar {
+        id: playerBar
+        visible: backend.configured
+        anchors {
+            left: parent.left
+            right: parent.right
+            bottom: parent.bottom
+        }
+        height: root.bottomBarHeight
+    }
+
     globalDrawer: Kirigami.GlobalDrawer {
         // Persistent sidebar on wide windows, slide-in drawer on narrow ones.
         isMenu: false
@@ -114,6 +132,7 @@ Kirigami.ApplicationWindow {
 
         footer: Controls.ToolBar {
             visible: backend.configured
+            implicitHeight: root.bottomBarHeight
             position: Controls.ToolBar.Footer
             padding: Kirigami.Units.smallSpacing
             leftPadding: Kirigami.Units.largeSpacing

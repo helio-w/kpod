@@ -11,6 +11,7 @@ from kpod.backend import (
 )
 
 from .models import DataclassListModel
+from .player import Player
 
 
 class Backend(QObject):
@@ -42,6 +43,9 @@ class Backend(QObject):
         self._detail_songs = DataclassListModel(Song, self)
         self._pins = DataclassListModel(Pin, self)
         self._pin_store: PinStore | None = None
+
+        self._player = Player(self.client, self)
+        self._player.errorOccurred.connect(self.errorOccurred)
 
         self._result.connect(self._on_result)
         self._failed.connect(self._on_failed)
@@ -88,6 +92,10 @@ class Backend(QObject):
         if self._pending == 0:
             self.busyChanged.emit()
 
+    def client(self) -> SubsonicClient | None:
+        """Current server client (None when logged out)."""
+        return self._client
+
     @property
     def _lib(self) -> str | None:
         return self._library_id or None
@@ -117,6 +125,7 @@ class Backend(QObject):
     detailAlbums = Property(QObject, lambda self: self._detail_albums, constant=True)
     detailSongs = Property(QObject, lambda self: self._detail_songs, constant=True)
     pins = Property(QObject, lambda self: self._pins, constant=True)
+    player = Property(QObject, lambda self: self._player, constant=True)
 
     @Property("QVariantList", notify=pinsChanged)
     def pinnedKeys(self):
@@ -149,6 +158,7 @@ class Backend(QObject):
 
     @Slot()
     def logout(self):
+        self._player.stop()
         self._run(clear_config, lambda _: None)
         self._client = None
         self._generation += 1
