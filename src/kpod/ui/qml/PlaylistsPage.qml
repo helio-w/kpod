@@ -10,14 +10,13 @@ ListPage {
     model: backend.playlists
     emptyText: qsTr("No playlists")
 
-    delegate: KD.SubtitleDelegate {
+    delegate: ListItem {
         required property string itemId
         required property string name
         required property string owner
         required property int song_count
         required property int duration
 
-        width: ListView.view.width
         highlighted: page.selectedId === itemId
         text: name
         subtitle: qsTr("%n song(s)", "", song_count) + " · "

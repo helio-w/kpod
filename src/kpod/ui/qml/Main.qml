@@ -47,6 +47,16 @@ Kirigami.ApplicationWindow {
         return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`
     }
 
+    // e.g. "FLAC 24-bit/96 kHz · 2304 kbps", "MP3 · 320 kbps"
+    function formatAudio(suffix, bitRate, samplingRate, bitDepth) {
+        let format = suffix.toUpperCase()
+        if (samplingRate > 0) {
+            const khz = `${samplingRate / 1000} kHz`
+            format += bitDepth > 0 ? ` ${bitDepth}-bit/${khz}` : ` ${khz}`
+        }
+        return [format.trim(), bitRate > 0 ? `${bitRate} kbps` : ""].filter(x => x).join(" · ")
+    }
+
     globalDrawer: Kirigami.GlobalDrawer {
         // Persistent sidebar on wide windows, slide-in drawer on narrow ones.
         isMenu: false
@@ -70,22 +80,67 @@ Kirigami.ApplicationWindow {
         footer: Controls.ToolBar {
             visible: backend.configured
             position: Controls.ToolBar.Footer
+            padding: Kirigami.Units.smallSpacing
+            leftPadding: Kirigami.Units.largeSpacing
+            rightPadding: Kirigami.Units.largeSpacing
 
             contentItem: RowLayout {
-                spacing: Kirigami.Units.smallSpacing
+                spacing: Kirigami.Units.mediumSpacing
 
-                Controls.ComboBox {
+                // A tool button + menu rather than a ComboBox: flat combo boxes get
+                // no hover highlight with the desktop style, tool buttons do.
+                Controls.ToolButton {
+                    id: libraryButton
                     Layout.fillWidth: true
                     visible: backend.libraries.length > 1
-                    flat: true
-                    textRole: "name"
-                    valueRole: "id"
-                    model: [{ id: "", name: qsTr("All libraries") }].concat(backend.libraries)
-                    currentIndex: Math.max(0, indexOfValue(backend.libraryId))
-                    onActivated: backend.setLibrary(currentValue)
+                    padding: Kirigami.Units.mediumSpacing
+                    // Not `text`: the desktop style would paint it under contentItem.
+                    readonly property string libraryName:
+                        backend.libraries.find(l => l.id === backend.libraryId)?.name ?? qsTr("All libraries")
+                    Accessible.name: qsTr("Library: %1").arg(libraryName)
+                    down: libraryMenu.visible
+                    onClicked: libraryMenu.visible ? libraryMenu.close() : libraryMenu.open()
                     Controls.ToolTip.text: qsTr("Library")
-                    Controls.ToolTip.visible: hovered
+                    Controls.ToolTip.visible: hovered && !libraryMenu.visible
                     Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.smallSpacing
+                        Kirigami.Icon {
+                            Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                            Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+                            source: "folder-music"
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            text: libraryButton.libraryName
+                            elide: Text.ElideRight
+                        }
+                        Kirigami.Icon {
+                            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                            Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                            source: "arrow-up"
+                        }
+                    }
+
+                    Controls.Menu {
+                        id: libraryMenu
+                        y: -height  // open upwards, above the footer
+
+                        Instantiator {
+                            model: [{ id: "", name: qsTr("All libraries") }].concat(backend.libraries)
+                            delegate: Controls.MenuItem {
+                                required property var modelData
+                                text: modelData.name
+                                checkable: true
+                                autoExclusive: true
+                                checked: backend.libraryId === modelData.id
+                                onTriggered: backend.setLibrary(modelData.id)
+                            }
+                            onObjectAdded: (index, object) => libraryMenu.insertItem(index, object)
+                            onObjectRemoved: (index, object) => libraryMenu.removeItem(object)
+                        }
+                    }
                 }
                 Item {
                     Layout.fillWidth: true
@@ -95,6 +150,7 @@ Kirigami.ApplicationWindow {
                     icon.name: "view-refresh"
                     text: qsTr("Refresh")
                     display: Controls.AbstractButton.IconOnly
+                    padding: Kirigami.Units.mediumSpacing
                     enabled: !backend.busy
                     onClicked: backend.refresh()
                     Controls.ToolTip.text: text
@@ -105,6 +161,7 @@ Kirigami.ApplicationWindow {
                     icon.name: "system-log-out"
                     text: qsTr("Log out")
                     display: Controls.AbstractButton.IconOnly
+                    padding: Kirigami.Units.mediumSpacing
                     onClicked: backend.logout()
                     Controls.ToolTip.text: text
                     Controls.ToolTip.visible: hovered
@@ -113,36 +170,37 @@ Kirigami.ApplicationWindow {
             }
         }
 
-        actions: [
-            Kirigami.Action {
-                text: qsTr("Artists")
-                icon.name: "view-media-artist"
-                checkable: true
-                checked: root.currentSection === artistsPage
-                onTriggered: root.showSection(artistsPage)
-            },
-            Kirigami.Action {
-                text: qsTr("Albums")
-                icon.name: "view-media-album-cover"
-                checkable: true
-                checked: root.currentSection === albumsPage
-                onTriggered: root.showSection(albumsPage)
-            },
-            Kirigami.Action {
-                text: qsTr("Songs")
-                icon.name: "view-media-track"
-                checkable: true
-                checked: root.currentSection === songsPage
-                onTriggered: root.showSection(songsPage)
-            },
-            Kirigami.Action {
-                text: qsTr("Playlists")
-                icon.name: "view-media-playlist"
-                checkable: true
-                checked: root.currentSection === playlistsPage
-                onTriggered: root.showSection(playlistsPage)
+        // Own delegates instead of `actions`: the drawer's built-in action
+        // items have fixed, tight padding.
+        ColumnLayout {
+            spacing: 0
+            Layout.fillWidth: true
+
+            Repeater {
+                model: [
+                    { text: qsTr("Artists"), icon: "view-media-artist", page: artistsPage },
+                    { text: qsTr("Albums"), icon: "view-media-album-cover", page: albumsPage },
+                    { text: qsTr("Songs"), icon: "view-media-track", page: songsPage },
+                    { text: qsTr("Playlists"), icon: "view-media-playlist", page: playlistsPage },
+                ]
+
+                delegate: ListItem {
+                    required property var modelData
+
+                    Layout.fillWidth: true
+                    text: modelData.text
+                    icon.name: modelData.icon
+                    highlighted: root.currentSection === modelData.page
+                    onClicked: {
+                        root.showSection(modelData.page)
+                        if (root.globalDrawer.modal)
+                            root.globalDrawer.close()
+                    }
+                }
             }
-        ]
+
+            Item { Layout.fillHeight: true }
+        }
     }
 
     Component { id: loginPage; LoginPage {} }

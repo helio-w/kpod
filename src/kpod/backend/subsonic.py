@@ -55,6 +55,10 @@ class Song:
     track: int
     duration: int
     cover_art: str
+    suffix: str  # file extension, e.g. "flac"
+    bit_rate: int  # kbps
+    sampling_rate: int  # Hz (OpenSubsonic, 0 if unknown)
+    bit_depth: int  # (OpenSubsonic, 0 if unknown)
 
 
 @dataclass(frozen=True)
@@ -87,6 +91,10 @@ def _song(d: dict) -> Song:
         track=d.get("track", 0),
         duration=d.get("duration", 0),
         cover_art=d.get("coverArt", ""),
+        suffix=d.get("suffix", ""),
+        bit_rate=d.get("bitRate", 0),
+        sampling_rate=d.get("samplingRate", 0),
+        bit_depth=d.get("bitDepth", 0),
     )
 
 
@@ -96,18 +104,20 @@ class SubsonicClient:
         self.username = username
         self._password = password
         self.timeout = timeout
+        # Fixed salt for media URLs so identical covers share a URL (cacheable).
+        self._media_salt = secrets.token_hex(8)
 
     # -- low level ---------------------------------------------------------
 
-    def _auth(self) -> dict[str, str]:
-        salt = secrets.token_hex(8)
+    def _auth(self, salt: str | None = None) -> dict[str, str]:
+        salt = salt or secrets.token_hex(8)
         token = hashlib.md5((self._password + salt).encode()).hexdigest()
         return {"u": self.username, "t": token, "s": salt,
                 "v": API_VERSION, "c": CLIENT_NAME, "f": "json"}
 
-    def _url(self, endpoint: str, params: dict) -> str:
+    def _url(self, endpoint: str, params: dict, salt: str | None = None) -> str:
         params = {k: v for k, v in params.items() if v is not None}
-        query = urllib.parse.urlencode({**self._auth(), **params})
+        query = urllib.parse.urlencode({**self._auth(salt), **params})
         return f"{self.url}/rest/{endpoint}?{query}"
 
     def _get(self, endpoint: str, **params) -> dict:
@@ -185,4 +195,6 @@ class SubsonicClient:
         return [_song(s) for s in self._get("getPlaylist", id=playlist_id).get("playlist", {}).get("entry", [])]
 
     def cover_art_url(self, cover_id: str, size: int = 128) -> str:
-        return self._url("getCoverArt", {"id": cover_id, "size": size}) if cover_id else ""
+        if not cover_id:
+            return ""
+        return self._url("getCoverArt", {"id": cover_id, "size": size}, salt=self._media_salt)

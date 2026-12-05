@@ -10,7 +10,8 @@ ListPage {
     selectionIcon: "view-media-album-cover"
     emptyText: qsTr("No albums")
 
-    delegate: Controls.ItemDelegate {
+    delegate: ListItem {
+        id: albumDelegate
         required property string itemId
         required property string name
         required property string artist
@@ -18,21 +19,13 @@ ListPage {
         required property int song_count
         required property string cover_art
 
-        width: ListView.view.width
         highlighted: page.selectedId === itemId
         contentItem: RowLayout {
             spacing: Kirigami.Units.largeSpacing
-            Image {
-                Layout.preferredWidth: Kirigami.Units.iconSizes.large
-                Layout.preferredHeight: Kirigami.Units.iconSizes.large
-                source: backend.coverUrl(cover_art)
-                sourceSize: Qt.size(width, height)
-                fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                cache: true
-            }
+            Cover { coverId: cover_art }
             KD.TitleSubtitle {
                 Layout.fillWidth: true
+                selected: albumDelegate.selected
                 title: name
                 subtitle: [artist, year > 0 ? year : "", qsTr("%n song(s)", "", song_count)]
                           .filter(x => x).join(" · ")

@@ -11,12 +11,11 @@ ListPage {
     model: backend.artists
     emptyText: qsTr("No artists")
 
-    delegate: KD.SubtitleDelegate {
+    delegate: ListItem {
         required property string itemId
         required property string name
         required property int album_count
 
-        width: ListView.view.width
         highlighted: page.selectedId === itemId
         text: name
         subtitle: qsTr("%n album(s)", "", album_count)
