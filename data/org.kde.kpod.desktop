@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kpod
+GenericName=Navidrome Browser
+Comment=Browse artists, albums, songs and playlists of a Navidrome server
+Exec=kpod
+Icon=audio-headphones
+Terminal=false
+Categories=Qt;KDE;AudioVideo;Audio;
+Keywords=music;navidrome;subsonic;library;
+StartupWMClass=kpod

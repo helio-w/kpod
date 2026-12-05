@@ -1,0 +1,19 @@
+[project]
+name = "kpod"
+version = "0.1.0"
+description = "Kirigami browser for a Navidrome music server"
+readme = "README.md"
+authors = [
+    { name = "Alexandre Guillot", email = "alexandre.guillot@posteo.net" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "keyring>=25.7.0",
+]
+
+[project.scripts]
+kpod = "kpod:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"

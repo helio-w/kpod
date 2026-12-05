@@ -1,0 +1,188 @@
+"""Minimal synchronous Subsonic API client targeting Navidrome.
+
+Pure Python (stdlib only), no GUI dependency. Each method performs blocking
+HTTP calls; the UI layer is responsible for running them off the main thread.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+API_VERSION = "1.16.1"
+CLIENT_NAME = "kpod"
+
+
+class SubsonicError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Library:
+    id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Artist:
+    id: str
+    name: str
+    album_count: int
+
+
+@dataclass(frozen=True)
+class Album:
+    id: str
+    name: str
+    artist: str
+    year: int
+    song_count: int
+    cover_art: str
+
+
+@dataclass(frozen=True)
+class Song:
+    id: str
+    title: str
+    artist: str
+    album: str
+    track: int
+    duration: int
+    cover_art: str
+
+
+@dataclass(frozen=True)
+class Playlist:
+    id: str
+    name: str
+    owner: str
+    song_count: int
+    duration: int
+    cover_art: str
+
+
+def _album(d: dict) -> Album:
+    return Album(
+        id=str(d["id"]),
+        name=d.get("name") or d.get("title") or "",
+        artist=d.get("artist", ""),
+        year=d.get("year", 0),
+        song_count=d.get("songCount", 0),
+        cover_art=d.get("coverArt", ""),
+    )
+
+
+def _song(d: dict) -> Song:
+    return Song(
+        id=str(d["id"]),
+        title=d.get("title", ""),
+        artist=d.get("artist", ""),
+        album=d.get("album", ""),
+        track=d.get("track", 0),
+        duration=d.get("duration", 0),
+        cover_art=d.get("coverArt", ""),
+    )
+
+
+class SubsonicClient:
+    def __init__(self, url: str, username: str, password: str, timeout: float = 30):
+        self.url = url.rstrip("/")
+        self.username = username
+        self._password = password
+        self.timeout = timeout
+
+    # -- low level ---------------------------------------------------------
+
+    def _auth(self) -> dict[str, str]:
+        salt = secrets.token_hex(8)
+        token = hashlib.md5((self._password + salt).encode()).hexdigest()
+        return {"u": self.username, "t": token, "s": salt,
+                "v": API_VERSION, "c": CLIENT_NAME, "f": "json"}
+
+    def _url(self, endpoint: str, params: dict) -> str:
+        params = {k: v for k, v in params.items() if v is not None}
+        query = urllib.parse.urlencode({**self._auth(), **params})
+        return f"{self.url}/rest/{endpoint}?{query}"
+
+    def _get(self, endpoint: str, **params) -> dict:
+        try:
+            with urllib.request.urlopen(self._url(endpoint, params), timeout=self.timeout) as r:
+                data = json.load(r)
+        except urllib.error.URLError as e:
+            raise SubsonicError(f"Connection failed: {e.reason}") from e
+        except (OSError, ValueError) as e:
+            raise SubsonicError(f"Invalid response: {e}") from e
+        resp = data.get("subsonic-response", {})
+        if resp.get("status") != "ok":
+            raise SubsonicError(resp.get("error", {}).get("message", "Unknown server error"))
+        return resp
+
+    # -- API ---------------------------------------------------------------
+
+    def ping(self) -> None:
+        self._get("ping")
+
+    def libraries(self) -> list[Library]:
+        folders = self._get("getMusicFolders").get("musicFolders", {}).get("musicFolder", [])
+        return [Library(id=str(f["id"]), name=f.get("name", "")) for f in folders]
+
+    def artists(self, library_id: str | None = None) -> list[Artist]:
+        indexes = self._get("getArtists", musicFolderId=library_id).get("artists", {}).get("index", [])
+        return [
+            Artist(id=str(a["id"]), name=a.get("name", ""), album_count=a.get("albumCount", 0))
+            for idx in indexes for a in idx.get("artist", [])
+        ]
+
+    def artist_albums(self, artist_id: str) -> list[Album]:
+        albums = self._get("getArtist", id=artist_id).get("artist", {}).get("album", [])
+        return sorted((_album(a) for a in albums), key=lambda a: (a.year, a.name))
+
+    def albums(self, library_id: str | None = None, page_size: int = 500) -> Iterator[list[Album]]:
+        """Yield all albums alphabetically, one page at a time."""
+        offset = 0
+        while True:
+            page = self._get("getAlbumList2", type="alphabeticalByName", size=page_size,
+                             offset=offset, musicFolderId=library_id)
+            items = page.get("albumList2", {}).get("album", [])
+            if items:
+                yield [_album(a) for a in items]
+            if len(items) < page_size:
+                return
+            offset += page_size
+
+    def album_songs(self, album_id: str) -> list[Song]:
+        return [_song(s) for s in self._get("getAlbum", id=album_id).get("album", {}).get("song", [])]
+
+    def songs(self, library_id: str | None = None, page_size: int = 500) -> Iterator[list[Song]]:
+        """Yield all songs, one page at a time (Navidrome accepts an empty search3 query)."""
+        offset = 0
+        while True:
+            page = self._get("search3", query="", artistCount=0, albumCount=0,
+                             songCount=page_size, songOffset=offset, musicFolderId=library_id)
+            items = page.get("searchResult3", {}).get("song", [])
+            if items:
+                yield [_song(s) for s in items]
+            if len(items) < page_size:
+                return
+            offset += page_size
+
+    def playlists(self) -> list[Playlist]:
+        items = self._get("getPlaylists").get("playlists", {}).get("playlist", [])
+        return [
+            Playlist(id=str(p["id"]), name=p.get("name", ""), owner=p.get("owner", ""),
+                     song_count=p.get("songCount", 0), duration=p.get("duration", 0),
+                     cover_art=p.get("coverArt", ""))
+            for p in items
+        ]
+
+    def playlist_songs(self, playlist_id: str) -> list[Song]:
+        return [_song(s) for s in self._get("getPlaylist", id=playlist_id).get("playlist", {}).get("entry", [])]
+
+    def cover_art_url(self, cover_id: str, size: int = 128) -> str:
+        return self._url("getCoverArt", {"id": cover_id, "size": size}) if cover_id else ""
