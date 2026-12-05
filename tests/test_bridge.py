@@ -1,5 +1,8 @@
 """Backend (QML bridge): login, loading, libraries, pins, logout."""
 
+import shutil
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("PySide6.QtCore")
@@ -7,6 +10,11 @@ pytest.importorskip("PySide6.QtCore")
 from fake_server import PASSWORD, USER  # noqa: E402
 from kpod.backend import Config, load_config, save_config  # noqa: E402
 from kpod.ui.bridge import Backend  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def no_real_devices(monkeypatch):
+    monkeypatch.setattr("kpod.ui.bridge.find_devices", lambda: [])
 
 
 @pytest.fixture
@@ -113,3 +121,67 @@ def test_bad_pin_reports_an_error(make_backend, server):
     backend.errorOccurred.connect(errors.append)
     backend.togglePin("song", "s1", "Song", "")
     assert errors and backend.pinnedKeys == []
+
+
+# -- devices & sync --------------------------------------------------------------------
+
+
+@pytest.fixture
+def stick(tmp_path, monkeypatch):
+    """A fake plugged USB drive; the real /run/media is never scanned."""
+    from kpod.backend import Device
+
+    (tmp_path / "stick").mkdir()
+    device = Device("stick-uuid", "Stick", str(tmp_path / "stick"), "usb")
+    monkeypatch.setattr("kpod.ui.bridge.find_devices", lambda: [device])
+    return device
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_sync_a_device(make_backend, server, stick, wait):
+    save_config(Config(server.url, USER, PASSWORD))
+    backend = make_backend()
+    assert backend.devices.count == 1
+    info = backend.deviceInfo("stick-uuid")
+    assert (info["name"], info["format"], info["items"]) == ("Stick", "original", [])
+    assert [f["id"] for f in info["formats"]] == ["original", "alac", "aac256", "mp3_320"]
+
+    backend.toggleSyncItem("stick-uuid", "album", "al2", "Album 2", "al2")
+    backend.setDeviceFormat("stick-uuid", "mp3_320")
+    assert backend.syncKeys == {"stick-uuid": ["album:al2"]}
+    assert backend.deviceInfo("stick-uuid")["format"] == "mp3_320"
+
+    plans, finished = [], []
+    backend.syncPlanReady.connect(lambda device_id, summary: plans.append(summary))
+    backend.syncFinished.connect(finished.append)
+    backend.planSync("stick-uuid")
+    wait(lambda: plans)
+    assert plans == ["Copy 3 song(s)"]
+
+    backend.syncDevice("stick-uuid")
+    assert backend.syncing and backend.syncDeviceId == "stick-uuid"
+    wait(lambda: finished, timeout=20)
+    assert finished == ["Sync done: 3 copied, 0 removed"] and not backend.syncing
+    assert len(list(Path(stick.mount, "Music").rglob("*.*"))) == 3
+
+    backend.planSync("stick-uuid")
+    wait(lambda: len(plans) == 2)
+    assert plans[1] == ""  # up to date
+
+    backend.setDeviceContent("stick-uuid", "library:2")
+    backend.setDeviceParallel("stick-uuid", 2)
+    info = backend.deviceInfo("stick-uuid")
+    assert (info["content"], info["parallel"]) == ("library:2", 2)
+    assert [c["id"] for c in info["contents"]] == ["picked", "library:", "library:1", "library:2"]
+    backend.planSync("stick-uuid")
+    wait(lambda: len(plans) == 3)
+    assert plans[2] == ""  # library 2 = Album 2: already there
+    backend.setDeviceContent("stick-uuid", "picked")
+    assert backend.deviceInfo("stick-uuid")["content"] == "picked"
+
+
+def test_device_settings_need_login(make_backend, stick):
+    backend = make_backend()
+    assert backend.deviceInfo("stick-uuid") == {} and backend.syncKeys == {}
+    backend.syncDevice("stick-uuid")
+    assert not backend.syncing

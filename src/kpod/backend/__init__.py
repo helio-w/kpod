@@ -2,9 +2,11 @@
 
 from .config import Config, ConfigError, load_config, save_config, clear_config
 from .covers import CoverCache
+from .devices import FORMATS, MAX_PARALLEL, Device, DeviceSettings, DeviceStore, find_devices, formats_for
 from .pins import Pin, PinStore
 from .queue import PlayQueue
 from .search import matches, query_terms, search_key
+from .sync import Plan, Result, SyncError, make_plan, sync_device
 from .subsonic import (
     Album,
     Artist,
@@ -16,7 +18,9 @@ from .subsonic import (
 )
 
 __all__ = [
-    "Album", "Artist", "Config", "CoverCache", "ConfigError", "Pin", "PinStore", "PlayQueue", "Library", "Playlist", "Song",
-    "SubsonicClient", "SubsonicError", "clear_config", "load_config", "matches",
-    "query_terms", "save_config", "search_key",
+    "FORMATS", "MAX_PARALLEL", "Album", "Artist", "Config", "ConfigError", "CoverCache", "Device",
+    "DeviceSettings", "DeviceStore", "Library", "Pin", "PinStore", "Plan", "PlayQueue", "Playlist",
+    "Result", "Song",
+    "SubsonicClient", "SubsonicError", "SyncError", "clear_config", "find_devices", "formats_for",
+    "load_config", "make_plan", "matches", "query_terms", "save_config", "search_key", "sync_device",
 ]

@@ -22,6 +22,13 @@ uv run pytest   # tests (offscreen, with a fake Navidrome server)
 The server URL and username are stored in `~/.config/kpod/config.json`; the
 password is stored in KWallet (via Secret Service).
 
+## Syncing to devices
+
+Plugged-in USB drives and iPods (stock firmware) show up in the sidebar. Right-click an
+artist, album or playlist and choose "Sync to …" (or sync a whole library), pick a format
+and the number of simultaneous downloads on the device's page, then Sync. Kpod owns the music it puts on a device: unpicked songs are removed. This needs
+`ffmpeg`, and `libgpod` for iPods.
+
 ## Desktop integration
 
 Install the desktop file so Plasma lists the app and the XDG portal recognises

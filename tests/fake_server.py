@@ -4,7 +4,10 @@ import hashlib
 import io
 import json
 import threading
+import time
+import shutil
 import struct
+import subprocess
 import wave
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +28,20 @@ def _png(width: int = 4, height: int = 4) -> bytes:
 
 
 PNG = _png()
+SUFFIXES_2 = ("flac", "mp3", "opus")  # library 2: one song per format
+_audio: dict[str, bytes] = {}
+
+
+def audio(suffix: str) -> bytes:
+    """1 s of silence in the given format (generated with ffmpeg, cached)."""
+    if suffix not in _audio:
+        if not shutil.which("ffmpeg"):
+            raise RuntimeError("ffmpeg is needed to serve downloads")
+        _audio[suffix] = subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+             "-t", "1", "-f", {"flac": "flac", "mp3": "mp3", "opus": "ogg"}[suffix], "-"],
+            check=True, capture_output=True).stdout
+    return _audio[suffix]
 
 
 def _silent_wav(seconds: float = 1.0) -> bytes:
@@ -46,13 +63,17 @@ class FakeSubsonic:
             lib: [
                 {"id": f"s{lib}-{i}", "title": f"Song {i}", "artist": f"Artist {lib}",
                  "album": f"Album {lib}", "track": i + 1, "duration": 200 + i,
-                 "coverArt": f"al{lib}", "suffix": "flac", "bitRate": 900,
+                 "coverArt": f"al{lib}", "suffix": "flac" if lib == "1" else SUFFIXES_2[i],
+                 "bitRate": 900,
                  "samplingRate": 44100, "bitDepth": 16}
                 for i in range(songs_main if lib == "1" else 3)
             ]
             for lib in self.libraries
         }
         self.requests: list[tuple[str, dict]] = []
+        self.download_delay = 0.0  # seconds, to observe parallel downloads
+        self.downloading = self.max_downloading = 0
+        self._lock = threading.Lock()
         self.wav = _silent_wav()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -128,6 +149,20 @@ class FakeSubsonic:
                     return self._raw(PNG, "image/png")
                 if endpoint == "stream":
                     return self._raw(fake.wav, "audio/wav")
+                if endpoint == "download":
+                    song = next((s for songs in fake.songs.values() for s in songs if s["id"] == q["id"]),
+                                None)
+                    if song is None:
+                        return self._json({"status": "failed", "error": {"code": 70, "message": "Not found"}})
+                    with fake._lock:
+                        fake.downloading += 1
+                        fake.max_downloading = max(fake.max_downloading, fake.downloading)
+                    try:
+                        time.sleep(fake.download_delay)
+                        return self._raw(audio(song["suffix"]), f"audio/{song['suffix']}")
+                    finally:
+                        with fake._lock:
+                            fake.downloading -= 1
                 return self._json(fake.respond(endpoint, q))
 
             def _json(self, body):

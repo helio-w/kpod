@@ -17,6 +17,12 @@ sys.path.insert(0, os.path.dirname(__file__))
 from conftest import MemoryKeyring  # noqa: E402
 
 import kpod.ui.app as app  # noqa: E402
+import kpod.ui.bridge  # noqa: E402
+from kpod.backend import Device  # noqa: E402
+
+# A fake USB drive instead of the real /run/media.
+DEVICE = Device("test-device", "Test Stick", os.environ["KPOD_TEST_DEVICE"], "usb")
+kpod.ui.bridge.find_devices = lambda: [DEVICE]
 
 wallet = MemoryKeyring()
 wallet.set_password("kpod", os.environ["KPOD_TEST_ACCOUNT"], os.environ["KPOD_TEST_PASSWORD"])
@@ -27,6 +33,13 @@ STEPS = [
     "pageStack.items[0].flickable.itemAtIndex(0).clicked()",  # plays the first song
     "root.showSection(albumsPage)",
     "pageStack.items[0].flickable.itemAtIndex(0).clicked()",  # album detail pane
+    "root.openPinMenu('album', 'al2', 'Album 2', 'al2', pageStack.items[0], 10, 10)",
+    "pinMenu.close()",
+    "backend.toggleSyncItem('test-device', 'album', 'al2', 'Album 2', 'al2')",
+    "root.openDevice('test-device')",
+    "backend.planSync('test-device')",  # opens the confirmation dialog
+    "pageStack.items[0].children.find(c => c.title === 'Sync Test Stick?')?.close()",
+    "backend.syncDevice('test-device')",
     "root.showSection(artistsPage)",
 ]
 exec_ = QApplication.exec
@@ -44,7 +57,19 @@ def run(self):
 
     for i, code in enumerate(STEPS):
         QTimer.singleShot(1500 + 400 * i, lambda c=code: step(c))
-    QTimer.singleShot(1500 + 400 * len(STEPS) + 500, window.close)
+    # Close once the sync is done (or after 20 s).
+    def close_when_done(tries=[0]):
+        tries[0] += 1
+        if backend_syncing() and tries[0] < 100:
+            QTimer.singleShot(200, close_when_done)
+        else:
+            window.close()
+
+    def backend_syncing():
+        expr = QQmlExpression(context, window, "backend.syncing")
+        return expr.evaluate()[0]
+
+    QTimer.singleShot(1500 + 400 * len(STEPS) + 500, close_when_done)
     return exec_()
 
 

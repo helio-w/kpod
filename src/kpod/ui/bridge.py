@@ -3,11 +3,12 @@
 import threading
 from collections.abc import Callable
 
-from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from kpod.backend import (
-    Album, Artist, Config, Pin, PinStore, Playlist, Song, SubsonicClient,
-    clear_config, load_config, save_config,
+    FORMATS, MAX_PARALLEL, Album, Artist, Config, Device, DeviceStore, Pin, PinStore, Playlist, Result, Song,
+    SubsonicClient, clear_config, find_devices, formats_for, load_config, make_plan, save_config,
+    sync_device,
 )
 
 from .models import DataclassListModel
@@ -21,11 +22,17 @@ class Backend(QObject):
     libraryIdChanged = Signal()
     pinsChanged = Signal()
     errorOccurred = Signal(str)
+    deviceSettingsChanged = Signal()
+    syncChanged = Signal()  # syncing, syncDeviceId, syncProgress, syncText
+    syncPlanReady = Signal(str, str)  # device id, summary ("" if nothing to do)
+    syncFinished = Signal(str)  # summary
 
     # Internal: marshal worker results back to the GUI thread.
     _result = Signal(int, object, object)
     _failed = Signal(int, str)
     _done = Signal()
+    _syncProgress = Signal(int, int, str)
+    _syncDone = Signal(object)  # Result, or an error message
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -43,6 +50,13 @@ class Backend(QObject):
         self._detail_songs = DataclassListModel(Song, self)
         self._pins = DataclassListModel(Pin, self)
         self._pin_store: PinStore | None = None
+        self._devices = DataclassListModel(Device, self)
+        self._device_store: DeviceStore | None = None
+        self._sync_thread: threading.Thread | None = None
+        self._sync_cancel = threading.Event()
+        self._sync_device_id = ""
+        self._sync_progress = 0.0
+        self._sync_text = ""
 
         self._player = Player(self.client, self)
         self._player.errorOccurred.connect(self.errorOccurred)
@@ -50,6 +64,13 @@ class Backend(QObject):
         self._result.connect(self._on_result)
         self._failed.connect(self._on_failed)
         self._done.connect(self._on_done)
+        self._syncProgress.connect(self._on_sync_progress)
+        self._syncDone.connect(self._on_sync_done)
+
+        # Removable drives: polling mountinfo is cheap and needs no udisks D-Bus client.
+        self._device_timer = QTimer(self, interval=3000, timeout=self._scan_devices)
+        self._device_timer.start()
+        self._scan_devices()
 
         if config := load_config():
             self._client = SubsonicClient(config.url, config.username, config.password)
@@ -125,6 +146,7 @@ class Backend(QObject):
     detailAlbums = Property(QObject, lambda self: self._detail_albums, constant=True)
     detailSongs = Property(QObject, lambda self: self._detail_songs, constant=True)
     pins = Property(QObject, lambda self: self._pins, constant=True)
+    devices = Property(QObject, lambda self: self._devices, constant=True)
     player = Property(QObject, lambda self: self._player, constant=True)
 
     @Property("QVariantList", notify=pinsChanged)
@@ -133,9 +155,184 @@ class Backend(QObject):
         return [p.key for p in self._pin_store.pins] if self._pin_store else []
 
     def _load_pins(self):
-        self._pin_store = PinStore(f"{self._client.username}@{self._client.url}")
+        account = f"{self._client.username}@{self._client.url}"
+        self._pin_store = PinStore(account)
         self._pins.set_items(self._pin_store.pins)
+        self._device_store = DeviceStore(account)
         self.pinsChanged.emit()
+        self.deviceSettingsChanged.emit()
+
+    # -- devices & sync ------------------------------------------------------------
+
+    def _scan_devices(self):
+        devices = find_devices()
+        if devices != self._devices.items():
+            self._devices.set_items(devices)
+            self.deviceSettingsChanged.emit()  # syncKeys covers plugged devices only
+
+    def _device(self, device_id: str) -> Device | None:
+        return next((d for d in self._devices.items() if d.id == device_id), None)
+
+    @Property("QVariantMap", notify=deviceSettingsChanged)
+    def syncKeys(self):
+        """{device id: ["kind:id", ...]} of picked items, for plugged devices."""
+        if not self._device_store:
+            return {}
+        return {d.id: [p.key for p in self._device_store.settings(d).items] for d in self._devices.items()}
+
+    @Slot(str, result="QVariantMap")
+    def deviceInfo(self, device_id):
+        """Name, kind, format, available formats and picked items of a device."""
+        device = self._device(device_id)
+        if device is None or self._device_store is None:
+            return {}
+        settings = self._device_store.settings(device)
+        # Content: "picked" (the items), or "library:<id>" for a whole library ("" = all).
+        contents = [{"id": "picked", "label": "Picked items"},
+                    {"id": "library:", "label": "Whole library (all libraries)"}]
+        if len(self._libraries) > 1:
+            contents += [{"id": f"library:{lib['id']}", "label": f"Whole library: {lib['name']}"}
+                         for lib in self._libraries]
+        content = "picked" if settings.library is None else f"library:{settings.library}"
+        return {
+            "name": device.name,
+            "kind": device.kind,
+            "format": settings.format,
+            "formats": [{"id": f, "label": FORMATS[f]} for f in formats_for(device.kind)],
+            "content": content,
+            "contents": contents,
+            "parallel": settings.parallel,
+            "maxParallel": MAX_PARALLEL,
+            "items": [{"kind": p.kind, "itemId": p.id, "name": p.name, "cover": p.cover_art}
+                      for p in settings.items],
+        }
+
+    @Slot(str, str, str, str, str)
+    def toggleSyncItem(self, device_id, kind, item_id, name, cover_art):
+        device = self._device(device_id)
+        if device and self._device_store:
+            try:
+                self._device_store.toggle_item(device, Pin(kind, item_id, name, cover_art))
+            except (OSError, ValueError) as e:
+                self.errorOccurred.emit(f"Could not save sync settings: {e}")
+            self.deviceSettingsChanged.emit()
+
+    @Slot(str, str)
+    def setDeviceFormat(self, device_id, fmt):
+        device = self._device(device_id)
+        if device and self._device_store:
+            try:
+                self._device_store.set_format(device, fmt)
+            except (OSError, ValueError) as e:
+                self.errorOccurred.emit(f"Could not save sync settings: {e}")
+            self.deviceSettingsChanged.emit()
+
+    @Slot(str, str)
+    def setDeviceContent(self, device_id, content):
+        """"picked", or "library:<id>" to sync a whole library ("library:" = all)."""
+        device = self._device(device_id)
+        if device and self._device_store:
+            library = content.removeprefix("library:") if content.startswith("library:") else None
+            try:
+                self._device_store.set_library(device, library)
+            except OSError as e:
+                self.errorOccurred.emit(f"Could not save sync settings: {e}")
+            self.deviceSettingsChanged.emit()
+
+    @Slot(str, int)
+    def setDeviceParallel(self, device_id, parallel):
+        device = self._device(device_id)
+        if device and self._device_store:
+            try:
+                self._device_store.set_parallel(device, parallel)
+            except OSError as e:
+                self.errorOccurred.emit(f"Could not save sync settings: {e}")
+            self.deviceSettingsChanged.emit()
+
+    @Slot(str)
+    def planSync(self, device_id):
+        """Compute what a sync would do; answered with syncPlanReady."""
+        device, client = self._device(device_id), self._client
+        if not device or not client or not self._device_store:
+            return
+        settings = self._device_store.settings(device)
+
+        def summary(plan):
+            parts = []
+            if plan.add:
+                parts.append(f"copy {len(plan.add)} song(s)")
+            if plan.remove or plan.stray:
+                parts.append(f"remove {len(plan.remove) + plan.stray} song(s)")
+            self.syncPlanReady.emit(device_id, ", ".join(parts).capitalize())
+
+        self._run(lambda: make_plan(device, client, settings), summary)
+
+    @Slot(str)
+    def syncDevice(self, device_id):
+        device, client = self._device(device_id), self._client
+        if not device or not client or not self._device_store or self.syncing:
+            return
+        settings = self._device_store.settings(device)
+        self._sync_cancel = cancel = threading.Event()
+        self._sync_device_id, self._sync_progress, self._sync_text = device_id, 0.0, "Preparing…"
+        self.syncChanged.emit()
+
+        def work():  # worker thread
+            try:
+                result = sync_device(device, client, settings,
+                                     lambda done, total, text: self._syncProgress.emit(done, total, text),
+                                     cancel)
+            except Exception as e:  # noqa: BLE001 - device unplugged, full, libgpod error...
+                result = str(e)
+            self._syncDone.emit(result)
+
+        self._sync_thread = threading.Thread(target=work, daemon=True)
+        self._sync_thread.start()
+
+    @Slot()
+    def cancelSync(self):
+        self._sync_cancel.set()
+
+    def shutdown(self, timeout: float = 10) -> None:
+        """Cancel a running sync and wait for it to save the device state."""
+        self._device_timer.stop()
+        self._sync_cancel.set()
+        if self._sync_thread:
+            self._sync_thread.join(timeout)
+
+    def _on_sync_progress(self, done, total, text):
+        self._sync_progress = done / total if total else 1.0
+        self._sync_text = text
+        self.syncChanged.emit()
+
+    def _on_sync_done(self, result):
+        self._sync_thread = None
+        self._sync_device_id, self._sync_progress, self._sync_text = "", 0.0, ""
+        self.syncChanged.emit()
+        if isinstance(result, Result):
+            message = f"{'Sync cancelled' if result.cancelled else 'Sync done'}: " \
+                      f"{result.added} copied, {result.removed} removed"
+            if result.failed:
+                message += f", {len(result.failed)} failed ({result.failed[0]})"
+        else:
+            message = f"Sync failed: {result}"
+        self.syncFinished.emit(message)
+
+    @Property(bool, notify=syncChanged)
+    def syncing(self):
+        return self._sync_thread is not None
+
+    @Property(str, notify=syncChanged)
+    def syncDeviceId(self):
+        return self._sync_device_id
+
+    @Property(float, notify=syncChanged)
+    def syncProgress(self):
+        return self._sync_progress
+
+    @Property(str, notify=syncChanged)
+    def syncText(self):
+        return self._sync_text
 
     # -- slots -----------------------------------------------------------------
 
@@ -159,6 +356,9 @@ class Backend(QObject):
     @Slot()
     def logout(self):
         self._player.stop()
+        self._sync_cancel.set()
+        self._device_store = None
+        self.deviceSettingsChanged.emit()
         self._run(clear_config, lambda _: None)
         self._client = None
         self._generation += 1
@@ -192,6 +392,7 @@ class Backend(QObject):
         def set_libraries(libs):
             self._libraries = [{"id": l.id, "name": l.name} for l in libs]
             self.librariesChanged.emit()
+            self.deviceSettingsChanged.emit()  # deviceInfo lists the libraries
 
         self._run(c.libraries, set_libraries)
         self._run(lambda: c.artists(lib), self._artists.set_items)

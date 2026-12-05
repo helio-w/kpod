@@ -1,4 +1,4 @@
-"""The whole app, in a subprocess: navigation, playback and a clean exit.
+"""The whole app, in a subprocess: navigation, playback, device sync and a clean exit.
 
 Runs with KDE's Union widget style, which aborted at exit under a
 QGuiApplication (see AGENTS.md); skipped when Union or Kirigami is missing.
@@ -6,6 +6,7 @@ QGuiApplication (see AGENTS.md); skipped when Union or Kirigami is missing.
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -38,7 +39,9 @@ def test_navigate_play_and_exit_cleanly(server, tmp_path):
         "QT_FORCE_STDERR_LOGGING": "1",
         "KPOD_TEST_ACCOUNT": f"{USER}@{server.url}",
         "KPOD_TEST_PASSWORD": PASSWORD,
+        "KPOD_TEST_DEVICE": str(tmp_path / "stick"),
     }
+    (tmp_path / "stick").mkdir()
     result = subprocess.run([sys.executable, str(Path(__file__).with_name("app_runner.py"))],
                             env=env, capture_output=True, text=True, timeout=60)
     problems = [line for line in result.stderr.splitlines() if WARNING.search(line)]
@@ -46,3 +49,5 @@ def test_navigate_play_and_exit_cleanly(server, tmp_path):
     assert problems == []
     assert server.calls("stream"), "no song was played"
     assert server.calls("getAlbum"), "the album detail pane was not loaded"
+    if shutil.which("ffmpeg"):
+        assert len(list((tmp_path / "stick" / "Music").rglob("*.*"))) == 3, "the device was not synced"

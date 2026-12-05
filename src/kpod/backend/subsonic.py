@@ -7,13 +7,16 @@ HTTP calls; the UI layer is responsible for running them off the main thread.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import secrets
+import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 API_VERSION = "1.16.1"
 CLIENT_NAME = "kpod"
@@ -126,7 +129,7 @@ class SubsonicClient:
                 data = json.load(r)
         except urllib.error.URLError as e:
             raise SubsonicError(f"Connection failed: {e.reason}") from e
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:
             raise SubsonicError(f"Invalid response: {e}") from e
         resp = data.get("subsonic-response", {})
         if resp.get("status") != "ok":
@@ -197,6 +200,20 @@ class SubsonicClient:
     def stream_url(self, song_id: str) -> str:
         """URL of the song's audio stream (as configured on the server)."""
         return self._url("stream", {"id": song_id})
+
+    def download(self, song_id: str, dest: Path) -> None:
+        """Save the song's original file (not transcoded) to `dest`, in chunks."""
+        try:
+            with urllib.request.urlopen(self._url("download", {"id": song_id}), timeout=self.timeout) as r:
+                if r.headers.get_content_type() in ("application/json", "text/xml"):
+                    resp = json.load(r).get("subsonic-response", {})
+                    raise SubsonicError(resp.get("error", {}).get("message", "Download failed"))
+                with open(dest, "wb") as f:
+                    shutil.copyfileobj(r, f, 1 << 20)
+        except urllib.error.URLError as e:
+            raise SubsonicError(f"Connection failed: {e.reason}") from e
+        except (ValueError, http.client.HTTPException) as e:
+            raise SubsonicError(f"Download failed: {e}") from e
 
     def cover_art(self, cover_id: str, size: int = 512) -> bytes:
         """Cover image bytes."""

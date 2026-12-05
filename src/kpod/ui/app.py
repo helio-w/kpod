@@ -47,11 +47,12 @@ def main() -> int:
     code = app.exec()
 
     # Tear down explicitly, in dependency order, rather than leaving it to
-    # Python's garbage collection at interpreter exit: stop playback, then the
+    # Python's garbage collection at interpreter exit: stop playback and sync, then the
     # QML engine (its bindings use `backend`), then MPRIS and the backend, and
     # the QApplication last, so Qt is fully cleaned up before plugins (e.g. the
     # KDE style) run their own static destructors.
     backend.player.stop()
+    backend.shutdown()  # cancel a running sync, wait for it to save the device state
     del window, engine
     gc.collect()
     del mpris, backend

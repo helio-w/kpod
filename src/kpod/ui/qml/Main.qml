@@ -12,6 +12,7 @@ Kirigami.ApplicationWindow {
 
     property Component currentSection
     property string currentPin  // "kind:id" of the open pinned item, if any
+    property string currentDevice  // id of the open device page, if any
 
     // Columns take half the content area: at most two panes are visible while
     // drilling down; narrow windows fall back to a single column.
@@ -37,11 +38,20 @@ Kirigami.ApplicationWindow {
     function showSection(component) {
         currentSection = component
         currentPin = ""
+        currentDevice = ""
         showRoot(component)
+    }
+
+    function openDevice(id) {
+        currentSection = null
+        currentPin = ""
+        currentDevice = id
+        showRoot(devicePage, { deviceId: id })
     }
 
     function openPin(kind, id, name, cover) {
         currentSection = null
+        currentDevice = ""
         currentPin = `${kind}:${id}`
         const pin = { title: name, pinKind: kind, pinId: id, pinCover: cover }
         if (kind === "artist") {
@@ -258,6 +268,39 @@ Kirigami.ApplicationWindow {
                 Layout.topMargin: Kirigami.Units.largeSpacing
                 Layout.leftMargin: Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing
                 Layout.bottomMargin: Kirigami.Units.smallSpacing
+                visible: backend.devices.count > 0
+                level: 5
+                text: qsTr("Devices")
+                opacity: 0.7
+            }
+
+            Repeater {
+                model: backend.devices
+
+                delegate: ListItem {
+                    required property string itemId
+                    required property string name
+                    required property string kind
+
+                    Layout.fillWidth: true
+                    text: name
+                    subtitle: backend.syncing && backend.syncDeviceId === itemId
+                              ? qsTr("Syncing… %1%").arg(Math.round(backend.syncProgress * 100)) : ""
+                    icon.name: kind === "ipod" ? "multimedia-player-apple-ipod" : "drive-removable-media-usb"
+                    highlighted: root.currentDevice === itemId
+                    onClicked: {
+                        root.openDevice(itemId)
+                        if (root.globalDrawer.modal)
+                            root.globalDrawer.close()
+                    }
+                }
+            }
+
+            Kirigami.Heading {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                Layout.leftMargin: Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing
+                Layout.bottomMargin: Kirigami.Units.smallSpacing
                 visible: backend.pins.count > 0
                 level: 5
                 text: qsTr("Pinned")
@@ -302,20 +345,38 @@ Kirigami.ApplicationWindow {
     Component { id: playlistsPage; PlaylistsPage {} }
     Component { id: detailAlbumsPage; AlbumsPage { model: backend.detailAlbums } }
     Component { id: detailSongsPage; SongsPage { model: backend.detailSongs } }
+    Component { id: devicePage; DevicePage {} }
 
-    // Shared context menu of pinnable rows (see ListItem.openPinMenu).
+    // Shared context menu of artists, albums and playlists (see ListItem.openPinMenu):
+    // pin to the sidebar, pick for a plugged device.
     Controls.Menu {
         id: pinMenu
         property string kind
         property string itemId
         property string name
         property string cover
-        readonly property bool pinned: backend.pinnedKeys.includes(`${kind}:${itemId}`)
+        readonly property string key: `${kind}:${itemId}`
+        readonly property bool pinned: backend.pinnedKeys.includes(key)
 
         Controls.MenuItem {
             text: pinMenu.pinned ? qsTr("Unpin from Sidebar") : qsTr("Pin to Sidebar")
             icon.name: pinMenu.pinned ? "window-unpin" : "window-pin"
             onTriggered: backend.togglePin(pinMenu.kind, pinMenu.itemId, pinMenu.name, pinMenu.cover)
+        }
+
+        Instantiator {
+            model: backend.devices
+            delegate: Controls.MenuItem {
+                required property string itemId
+                required property string name
+                text: qsTr("Sync to %1").arg(name)
+                checkable: true
+                checked: (backend.syncKeys[itemId] ?? []).includes(pinMenu.key)
+                onTriggered: backend.toggleSyncItem(itemId, pinMenu.kind, pinMenu.itemId, pinMenu.name,
+                                                    pinMenu.cover)
+            }
+            onObjectAdded: (index, object) => pinMenu.insertItem(index + 1, object)
+            onObjectRemoved: (index, object) => pinMenu.removeItem(object)
         }
     }
 
@@ -328,10 +389,20 @@ Kirigami.ApplicationWindow {
         target: backend
         function onConfiguredChanged() { root.showSection(backend.configured ? artistsPage : loginPage) }
         function onErrorOccurred(message) { root.showPassiveNotification(message, "long") }
+        function onSyncFinished(message) { root.showPassiveNotification(message, "long") }
         function onLibraryIdChanged() {
             // A pinned item is library-independent: keep it open.
             if (backend.configured && root.currentSection)
                 root.showSection(root.currentSection)
+        }
+    }
+
+    Connections {
+        target: backend.devices
+        function onCountChanged() {
+            // The open device was unplugged.
+            if (root.currentDevice && !backend.deviceInfo(root.currentDevice).name)
+                root.showSection(artistsPage)
         }
     }
 
