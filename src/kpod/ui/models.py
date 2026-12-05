@@ -1,8 +1,12 @@
-"""Generic Qt list model exposing dataclass fields as roles."""
+"""Generic Qt list model exposing dataclass fields as roles, and its filter."""
 
 from dataclasses import fields
 
-from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, Qt, Property, Signal
+from PySide6.QtCore import (
+    Property, QAbstractListModel, QByteArray, QModelIndex, QSortFilterProxyModel, Qt, Signal,
+)
+
+from kpod.backend import matches, query_terms, search_key
 
 
 class DataclassListModel(QAbstractListModel):
@@ -12,6 +16,7 @@ class DataclassListModel(QAbstractListModel):
         super().__init__(parent)
         self._fields = [f.name for f in fields(item_type)]
         self._items: list = []
+        self._keys: list[str] = []  # precomputed search_key per item
         self.rowsInserted.connect(self.countChanged)
         self.rowsRemoved.connect(self.countChanged)
         self.modelReset.connect(self.countChanged)
@@ -36,9 +41,13 @@ class DataclassListModel(QAbstractListModel):
     def count(self):
         return len(self._items)
 
+    def search_key(self, row: int) -> str:
+        return self._keys[row]
+
     def set_items(self, items: list) -> None:
         self.beginResetModel()
         self._items = list(items)
+        self._keys = [search_key(i) for i in self._items]
         self.endResetModel()
 
     def append_items(self, items: list) -> None:
@@ -47,4 +56,35 @@ class DataclassListModel(QAbstractListModel):
         start = len(self._items)
         self.beginInsertRows(QModelIndex(), start, start + len(items) - 1)
         self._items.extend(items)
+        self._keys.extend(search_key(i) for i in items)
         self.endInsertRows()
+
+
+class FilterModel(QSortFilterProxyModel):
+    """Filters a DataclassListModel with a local text query (see backend.search)."""
+
+    filterTextChanged = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text = ""
+        self._terms: list[str] = []
+
+    @Property(str, notify=filterTextChanged)
+    def filterText(self):
+        return self._text
+
+    @filterText.setter
+    def filterText(self, text):
+        if text == self._text:
+            return
+        self.beginFilterChange()
+        self._text = text
+        self._terms = query_terms(text)
+        self.invalidateRowsFilter()
+        self.filterTextChanged.emit()
+
+    def filterAcceptsRow(self, row, parent):
+        if not self._terms:
+            return True
+        return matches(self.sourceModel().search_key(row), self._terms)

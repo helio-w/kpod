@@ -17,13 +17,16 @@ ListPage {
         required property int album_count
 
         highlighted: page.selectedId === itemId
+        pinKind: "artist"
+        pinId: itemId
+        pinName: name
         text: name
         subtitle: qsTr("%n album(s)", "", album_count)
         icon.name: "view-media-artist"
         onClicked: {
             backend.loadArtistAlbums(itemId)
             page.selectedId = itemId
-            applicationWindow().showDetail(page, albumsComponent, { title: name })
+            applicationWindow().showDetail(page, albumsComponent, { title: name, pinKind: "artist", pinId: itemId })
         }
     }
 

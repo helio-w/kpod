@@ -20,6 +20,10 @@ ListPage {
         required property string cover_art
 
         highlighted: page.selectedId === itemId
+        pinKind: "album"
+        pinId: itemId
+        pinName: name
+        pinCover: cover_art
         contentItem: RowLayout {
             spacing: Kirigami.Units.largeSpacing
             Cover { coverId: cover_art }
@@ -34,7 +38,7 @@ ListPage {
         onClicked: {
             backend.loadAlbumSongs(itemId)
             page.selectedId = itemId
-            applicationWindow().showDetail(page, songsComponent, { title: name })
+            applicationWindow().showDetail(page, songsComponent, { title: name, pinKind: "album", pinId: itemId, pinCover: cover_art })
         }
     }
 

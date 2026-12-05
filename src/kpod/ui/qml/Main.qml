@@ -11,6 +11,7 @@ Kirigami.ApplicationWindow {
     height: 700
 
     property Component currentSection
+    property string currentPin  // "kind:id" of the open pinned item, if any
 
     // Columns take half the content area: at most two panes are visible while
     // drilling down; narrow windows fall back to a single column.
@@ -23,15 +24,49 @@ Kirigami.ApplicationWindow {
         return pageStack.push(component.createObject(pageStack, properties ?? {}))
     }
 
-    // Show a section list, with an empty detail pane next to it if relevant.
-    function showSection(component) {
-        currentSection = component
+    // Replace the stack with `component`, plus an empty detail pane if relevant.
+    function showRoot(component, properties) {
         pageStack.clear()
-        const page = pushPage(component)
+        const page = pushPage(component, properties)
         if (page.selectionHint) {
             pushPage(emptyPage, { text: page.selectionHint, iconName: page.selectionIcon })
             pageStack.currentIndex = 0
         }
+    }
+
+    function showSection(component) {
+        currentSection = component
+        currentPin = ""
+        showRoot(component)
+    }
+
+    function openPin(kind, id, name, cover) {
+        currentSection = null
+        currentPin = `${kind}:${id}`
+        const pin = { title: name, pinKind: kind, pinId: id, pinCover: cover }
+        if (kind === "artist") {
+            backend.loadArtistAlbums(id)
+            showRoot(detailAlbumsPage, pin)
+        } else if (kind === "album") {
+            backend.loadAlbumSongs(id)
+            showRoot(detailSongsPage, pin)
+        } else if (kind === "playlist") {
+            backend.loadPlaylistSongs(id)
+            showRoot(detailSongsPage, pin)
+        }
+    }
+
+    function pinIcon(kind) {
+        return { artist: "view-media-artist", album: "view-media-album-cover",
+                 playlist: "view-media-playlist" }[kind] ?? "window-pin"
+    }
+
+    function openPinMenu(kind, id, name, cover, parentItem, x, y) {
+        pinMenu.kind = kind
+        pinMenu.itemId = id
+        pinMenu.name = name
+        pinMenu.cover = cover
+        pinMenu.popup(parentItem, x, y)
     }
 
     // Open `component` to the right of `page`, replacing deeper panes.
@@ -199,7 +234,44 @@ Kirigami.ApplicationWindow {
                 }
             }
 
-            Item { Layout.fillHeight: true }
+            Kirigami.Heading {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                Layout.leftMargin: Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing
+                Layout.bottomMargin: Kirigami.Units.smallSpacing
+                visible: backend.pins.count > 0
+                level: 5
+                text: qsTr("Pinned")
+                opacity: 0.7
+            }
+
+            Controls.ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                ListView {
+                    model: backend.pins
+                    clip: true
+                    delegate: ListItem {
+                        required property string kind
+                        required property string itemId
+                        required property string name
+                        required property string cover_art
+
+                        text: name
+                        icon.name: root.pinIcon(kind)
+                        highlighted: root.currentPin === `${kind}:${itemId}`
+                        pinKind: kind
+                        pinId: itemId
+                        pinCover: cover_art
+                        onClicked: {
+                            root.openPin(kind, itemId, name, cover_art)
+                            if (root.globalDrawer.modal)
+                                root.globalDrawer.close()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -209,6 +281,24 @@ Kirigami.ApplicationWindow {
     Component { id: albumsPage; AlbumsPage { title: qsTr("Albums"); model: backend.albums } }
     Component { id: songsPage; SongsPage { title: qsTr("Songs"); model: backend.songs } }
     Component { id: playlistsPage; PlaylistsPage {} }
+    Component { id: detailAlbumsPage; AlbumsPage { model: backend.detailAlbums } }
+    Component { id: detailSongsPage; SongsPage { model: backend.detailSongs } }
+
+    // Shared context menu of pinnable rows (see ListItem.openPinMenu).
+    Controls.Menu {
+        id: pinMenu
+        property string kind
+        property string itemId
+        property string name
+        property string cover
+        readonly property bool pinned: backend.pinnedKeys.includes(`${kind}:${itemId}`)
+
+        Controls.MenuItem {
+            text: pinMenu.pinned ? qsTr("Unpin from Sidebar") : qsTr("Pin to Sidebar")
+            icon.name: pinMenu.pinned ? "window-unpin" : "window-pin"
+            onTriggered: backend.togglePin(pinMenu.kind, pinMenu.itemId, pinMenu.name, pinMenu.cover)
+        }
+    }
 
     Connections {
         target: root.pageStack
@@ -219,7 +309,11 @@ Kirigami.ApplicationWindow {
         target: backend
         function onConfiguredChanged() { root.showSection(backend.configured ? artistsPage : loginPage) }
         function onErrorOccurred(message) { root.showPassiveNotification(message, "long") }
-        function onLibraryIdChanged() { if (backend.configured) root.showSection(root.currentSection) }
+        function onLibraryIdChanged() {
+            // A pinned item is library-independent: keep it open.
+            if (backend.configured && root.currentSection)
+                root.showSection(root.currentSection)
+        }
     }
 
     Component.onCompleted: showSection(backend.configured ? artistsPage : loginPage)

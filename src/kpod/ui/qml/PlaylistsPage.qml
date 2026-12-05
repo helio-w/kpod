@@ -18,6 +18,9 @@ ListPage {
         required property int duration
 
         highlighted: page.selectedId === itemId
+        pinKind: "playlist"
+        pinId: itemId
+        pinName: name
         text: name
         subtitle: qsTr("%n song(s)", "", song_count) + " · "
                   + applicationWindow().formatDuration(duration) + " · " + owner
@@ -25,7 +28,7 @@ ListPage {
         onClicked: {
             backend.loadPlaylistSongs(itemId)
             page.selectedId = itemId
-            applicationWindow().showDetail(page, songsComponent, { title: name })
+            applicationWindow().showDetail(page, songsComponent, { title: name, pinKind: "playlist", pinId: itemId })
         }
     }
 

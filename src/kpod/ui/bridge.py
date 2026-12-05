@@ -6,7 +6,7 @@ from collections.abc import Callable
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from kpod.backend import (
-    Album, Artist, Config, Playlist, Song, SubsonicClient,
+    Album, Artist, Config, Pin, PinStore, Playlist, Song, SubsonicClient,
     clear_config, load_config, save_config,
 )
 
@@ -18,6 +18,7 @@ class Backend(QObject):
     busyChanged = Signal()
     librariesChanged = Signal()
     libraryIdChanged = Signal()
+    pinsChanged = Signal()
     errorOccurred = Signal(str)
 
     # Internal: marshal worker results back to the GUI thread.
@@ -39,6 +40,8 @@ class Backend(QObject):
         self._playlists = DataclassListModel(Playlist, self)
         self._detail_albums = DataclassListModel(Album, self)
         self._detail_songs = DataclassListModel(Song, self)
+        self._pins = DataclassListModel(Pin, self)
+        self._pin_store: PinStore | None = None
 
         self._result.connect(self._on_result)
         self._failed.connect(self._on_failed)
@@ -46,6 +49,7 @@ class Backend(QObject):
 
         if config := load_config():
             self._client = SubsonicClient(config.url, config.username, config.password)
+            self._load_pins()
             self.refresh()
 
     # -- threading helpers ---------------------------------------------------
@@ -112,6 +116,17 @@ class Backend(QObject):
     playlists = Property(QObject, lambda self: self._playlists, constant=True)
     detailAlbums = Property(QObject, lambda self: self._detail_albums, constant=True)
     detailSongs = Property(QObject, lambda self: self._detail_songs, constant=True)
+    pins = Property(QObject, lambda self: self._pins, constant=True)
+
+    @Property("QVariantList", notify=pinsChanged)
+    def pinnedKeys(self):
+        """["kind:id", ...], to bind pin states in QML."""
+        return [p.key for p in self._pin_store.pins] if self._pin_store else []
+
+    def _load_pins(self):
+        self._pin_store = PinStore(f"{self._client.username}@{self._client.url}")
+        self._pins.set_items(self._pin_store.pins)
+        self.pinsChanged.emit()
 
     # -- slots -----------------------------------------------------------------
 
@@ -125,6 +140,7 @@ class Backend(QObject):
 
         def connected(_):
             self._client = client
+            self._load_pins()
             self.configuredChanged.emit()
             self.refresh()
 
@@ -140,6 +156,9 @@ class Backend(QObject):
         for model in (self._artists, self._albums, self._songs, self._playlists,
                       self._detail_albums, self._detail_songs):
             model.set_items([])
+        self._pin_store = None  # pins stay on disk for the next login
+        self._pins.set_items([])
+        self.pinsChanged.emit()
         self.librariesChanged.emit()
         self.libraryIdChanged.emit()
         self.configuredChanged.emit()
@@ -184,6 +203,17 @@ class Backend(QObject):
     def loadPlaylistSongs(self, playlist_id):
         self._detail_songs.set_items([])
         self._run(lambda: self._client.playlist_songs(playlist_id), self._detail_songs.set_items)
+
+    @Slot(str, str, str, str)
+    def togglePin(self, kind, item_id, name, cover_art):
+        if not self._pin_store:
+            return
+        try:
+            self._pin_store.toggle(Pin(kind, item_id, name, cover_art))
+        except (OSError, ValueError) as e:
+            self.errorOccurred.emit(f"Could not save pins: {e}")
+        self._pins.set_items(self._pin_store.pins)
+        self.pinsChanged.emit()
 
     @Slot(str, result=str)
     def coverUrl(self, cover_id):

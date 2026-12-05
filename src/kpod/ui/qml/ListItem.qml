@@ -13,6 +13,26 @@ Controls.ItemDelegate {
     property string subtitle
     readonly property bool selected: highlighted || down
 
+    // Set pinKind ("artist", "album", "playlist") to offer pinning on
+    // right-click / long-press.
+    property string pinKind
+    property string pinId
+    property string pinName: text
+    property string pinCover
+
+    // Explicit position: the cursor position is unreliable on Wayland.
+    function openPinMenu(x, y) {
+        if (pinKind)
+            applicationWindow().openPinMenu(pinKind, pinId, pinName, pinCover, item, x, y)
+    }
+    onPressAndHold: openPinMenu(width / 2, height / 2)
+
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        enabled: item.pinKind !== ""
+        onTapped: eventPoint => item.openPinMenu(eventPoint.position.x, eventPoint.position.y)
+    }
+
     // The desktop style stretches the highlight over the horizontal insets, so
     // the gap to the pane edges comes from narrowing the item itself.
     readonly property real sideMargin: Kirigami.Units.smallSpacing
