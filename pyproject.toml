@@ -3,6 +3,8 @@ name = "kpod"
 version = "0.5.0"
 description = "Kirigami browser for a Navidrome music server"
 readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 authors = [
     { name = "Alexandre Guillot", email = "alexandre.guillot@posteo.net" }
 ]

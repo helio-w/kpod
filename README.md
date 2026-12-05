@@ -38,3 +38,8 @@ its app id (`org.kde.kpod`). Its `Exec=kpod` needs `kpod` on your `PATH`, e.g.:
 ln -s "$PWD/.venv/bin/kpod" ~/.local/bin/kpod
 install -Dm644 data/org.kde.kpod.desktop ~/.local/share/applications/org.kde.kpod.desktop
 ```
+
+## License
+
+Kpod is free software, licensed under the GNU Affero General Public License v3.0 or later
+(AGPL-3.0-or-later). See [LICENSE](LICENSE).

@@ -156,6 +156,18 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   iPod Classic. Any 16-hex-digit GUID works (libgpod signs with whatever it's given); the GUID is
   already in the pushed history of `device-sync`.
 
+## Packaging
+
+- `packaging/arch/PKGBUILD` builds `kpod-git` (wheel via `python -m build` with `uv_build`, then
+  `python -m installer`) and runs the tests in `check()`. It clones `KPOD_GIT_URL` if set
+  (e.g. `file://` + local checkout), the public remote otherwise; it only sees committed code.
+- License: AGPL-3.0-or-later (`LICENSE`, `license` in `pyproject.toml` and the PKGBUILD); keep
+  them in sync. AGPL is a common license on Arch, so the PKGBUILD doesn't install the text.
+- Runtime deps are the system packages (`pyside6`, `kirigami`, `qqc2-desktop-style`,
+  `qt6-multimedia(-ffmpeg)`, `python-keyring`, `ffmpeg`; optional `python-dbus`, `libgpod`);
+  add new runtime deps there. Non-Python files under `src/kpod/` (QML) are included in the
+  wheel automatically by uv_build.
+
 ## Checking changes by hand (headless)
 
 For UI work the tests don't cover, run the app the way `test_app.py` does and inspect it:
