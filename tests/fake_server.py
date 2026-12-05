@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import re
 import threading
 import time
 import shutil
@@ -148,7 +149,7 @@ class FakeSubsonic:
                 if endpoint == "getCoverArt" and q.get("id", "").startswith("al"):
                     return self._raw(PNG, "image/png")
                 if endpoint == "stream":
-                    return self._raw(fake.wav, "audio/wav")
+                    return self._ranged(fake.wav, "audio/wav")
                 if endpoint == "download":
                     song = next((s for songs in fake.songs.values() for s in songs if s["id"] == q["id"]),
                                 None)
@@ -165,14 +166,32 @@ class FakeSubsonic:
                             fake.downloading -= 1
                 return self._json(fake.respond(endpoint, q))
 
+            def do_HEAD(self):
+                self._head_only = True
+                self.do_GET()
+
+            def _ranged(self, data: bytes, content_type: str):
+                """Like Navidrome for untranscoded files: honours "Range: bytes=a-b"."""
+                match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+                if not match:
+                    return self._raw(data, content_type, extra={"Accept-Ranges": "bytes"})
+                start = int(match[1])
+                end = min(int(match[2] or len(data) - 1), len(data) - 1)
+                headers = {"Accept-Ranges": "bytes", "Content-Range": f"bytes {start}-{end}/{len(data)}"}
+                return self._raw(data[start:end + 1], content_type, 206, headers)
+
             def _json(self, body):
                 self._raw(json.dumps({"subsonic-response": body}).encode(), "application/json")
 
-            def _raw(self, data: bytes, content_type: str):
-                self.send_response(200)
+            def _raw(self, data: bytes, content_type: str, status: int = 200, extra: dict | None = None):
+                self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(data)))
+                for name, value in (extra or {}).items():
+                    self.send_header(name, value)
                 self.end_headers()
+                if getattr(self, "_head_only", False):
+                    return
                 try:
                     self.wfile.write(data)
                 except (BrokenPipeError, ConnectionResetError):

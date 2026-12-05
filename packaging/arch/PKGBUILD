@@ -19,7 +19,8 @@ depends=('python' 'pyside6' 'kirigami' 'qqc2-desktop-style'
 makedepends=('git' 'python-build' 'python-installer' 'python-uv-build')
 checkdepends=('python-pytest')
 optdepends=('python-dbus: media keys and Plasma media controls (MPRIS)'
-            'libgpod: sync to stock-firmware iPods')
+            'libgpod: sync to stock-firmware iPods'
+            'python-pychromecast: play on Google Cast devices')
 provides=("$_pkgname")
 conflicts=("$_pkgname")
 source=("$_pkgname::git+${KPOD_GIT_URL:-https://git.elbarto.fr/aguillot/kpod.git}")

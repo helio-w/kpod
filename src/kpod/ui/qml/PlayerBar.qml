@@ -9,6 +9,7 @@ Controls.ToolBar {
 
     readonly property QtObject player: backend.player
     readonly property alias queuePopup: queuePopup
+    readonly property alias outputMenu: outputMenu
 
     position: Controls.ToolBar.Footer
     padding: Kirigami.Units.smallSpacing
@@ -136,19 +137,88 @@ Controls.ToolBar {
             opacity: 0.7
         }
 
-        Kirigami.Icon {
-            Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
-            Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
-            source: bar.player.volume === 0 ? "audio-volume-muted"
-                  : bar.player.volume < 0.34 ? "audio-volume-low"
-                  : bar.player.volume < 0.67 ? "audio-volume-medium" : "audio-volume-high"
+        Controls.ToolButton {
+            id: outputButton
+            visible: bar.player.castAvailable
+            icon.name: "audio-speakers-symbolic"
+            text: bar.player.output ? qsTr("Playing on %1").arg(bar.player.outputName)
+                                    : qsTr("Play on…")
+            checkable: true
+            // Checked while playing on a Cast device; a click toggles `checked` itself.
+            Binding on checked { value: bar.player.output !== "" }
+            onClicked: outputMenu.popup(outputButton, 0, -outputMenu.height)  // explicit position: Wayland
+            display: Controls.AbstractButton.IconOnly
+            Controls.ToolTip.text: text
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+            Controls.Menu {
+                id: outputMenu
+
+                Controls.MenuItem {
+                    text: qsTr("This Computer")
+                    icon.name: "computer"
+                    checkable: true
+                    checked: bar.player.output === ""
+                    onTriggered: bar.player.setOutput("")
+                }
+                Controls.MenuSeparator {}
+                Controls.MenuItem {
+                    text: qsTr("No Cast device found")
+                    enabled: false
+                    visible: bar.player.outputs.count === 0
+                    height: visible ? implicitHeight : 0
+                }
+                Instantiator {
+                    model: bar.player.outputs
+                    delegate: Controls.MenuItem {
+                        required property string itemId
+                        required property string name
+                        text: name
+                        icon.name: "audio-speakers-symbolic"
+                        checkable: true
+                        checked: bar.player.output === itemId
+                        onTriggered: bar.player.setOutput(itemId)
+                    }
+                    onObjectAdded: (index, object) => outputMenu.insertItem(index + 3, object)
+                    onObjectRemoved: (index, object) => outputMenu.removeItem(object)
+                }
+            }
         }
-        Controls.Slider {
-            Layout.preferredWidth: Kirigami.Units.gridUnit * 5
-            from: 0
-            to: 1
-            value: bar.player.volume
-            onMoved: bar.player.volume = value
+
+        // Volume of a Cast device only (on this computer, the system volume applies), in fine
+        // steps: a slider is too coarse where a few percent is already loud. Hold to repeat.
+        Controls.ToolButton {
+            visible: bar.player.volumeAdjustable
+            icon.name: "audio-volume-low"
+            text: qsTr("Volume Down")
+            enabled: bar.player.volume > 0
+            autoRepeat: true
+            onClicked: bar.player.volumeDown()
+            display: Controls.AbstractButton.IconOnly
+            Controls.ToolTip.text: text
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+        Controls.Label {
+            visible: bar.player.volumeAdjustable
+            Layout.minimumWidth: volumeMetrics.width
+            horizontalAlignment: Text.AlignHCenter
+            text: qsTr("%1%").arg(Math.round(bar.player.volume * 100))
+            font.features: { "tnum": 1 }
+            TextMetrics { id: volumeMetrics; text: "100%" }
+        }
+        Controls.ToolButton {
+            visible: bar.player.volumeAdjustable
+            icon.name: "audio-volume-high"
+            text: qsTr("Volume Up")
+            enabled: bar.player.volume < 1
+            autoRepeat: true
+            onClicked: bar.player.volumeUp()
+            display: Controls.AbstractButton.IconOnly
+            Controls.ToolTip.text: text
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
     }
 }

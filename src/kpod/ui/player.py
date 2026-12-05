@@ -1,13 +1,16 @@
-"""Audio playback of a PlayQueue of songs, exposed to QML."""
+"""Audio playback of a PlayQueue of songs, on this computer or a Cast device, exposed to QML."""
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from kpod.backend import PlayQueue, Song, SubsonicClient
 
+from . import cast
 from .models import DataclassListModel
+from .outputs import LocalOutput, Output
+
+VOLUME_STEP = 0.01  # of a Cast device's volume, per click of -/+
 
 
 class Player(QObject):
@@ -17,6 +20,7 @@ class Player(QObject):
     durationChanged = Signal()
     volumeChanged = Signal()
     shuffleChanged = Signal()
+    outputChanged = Signal()
     seeked = Signal(int)  # new position (ms), after an explicit seek
     errorOccurred = Signal(str)
 
@@ -25,29 +29,27 @@ class Player(QObject):
         self._client = client
         self._queue: PlayQueue[Song] = PlayQueue()
         self._queue_model = DataclassListModel(Song, self)  # the queue in play order
-        self._output = QAudioOutput(self)
-        self._output.setVolume(0.8)
-        self._player = QMediaPlayer(self)
-        self._player.setAudioOutput(self._output)
-
-        self._player.positionChanged.connect(self.positionChanged)
-        self._player.durationChanged.connect(self.durationChanged)
-        self._player.playbackStateChanged.connect(self.playingChanged)
-        self._output.volumeChanged.connect(self.volumeChanged)
-        self._player.mediaStatusChanged.connect(self._on_status)
-        self._player.errorOccurred.connect(
-            lambda _err, message: self.errorOccurred.emit(f"Playback error: {message}"))
+        self._devices: cast.CastDevices | None = None
+        self._empty_devices = DataclassListModel(cast.CastDevice, self)
+        self._output_id = ""  # Cast device id, "" for this computer
+        self._local = LocalOutput(client, self)
+        self._out: Output = self._local
+        self._attach(self._local)
 
     # -- internals -----------------------------------------------------------
 
-    def _load(self, song: Song | None) -> None:
-        client = self._client()
-        if song is None or client is None:
-            self._player.stop()
-            self._player.setSource(QUrl())
-        else:
-            self._player.setSource(QUrl(client.stream_url(song.id)))
-            self._player.play()
+    def _attach(self, out: Output) -> None:
+        current = lambda: out is self._out  # noqa: E731 - outputs replaced later stay silent
+        out.stateChanged.connect(lambda: current() and self.playingChanged.emit())
+        out.positionChanged.connect(lambda: current() and self.positionChanged.emit())
+        out.durationChanged.connect(lambda: current() and self.durationChanged.emit())
+        out.volumeChanged.connect(lambda: current() and self.volumeChanged.emit())
+        out.ended.connect(lambda: current() and self._on_ended())
+        out.failed.connect(lambda message: current() and self.errorOccurred.emit(message))
+        out.lost.connect(lambda message: current() and self._on_lost(message))
+
+    def _load(self, song: Song | None, start_ms: int = 0, autoplay: bool = True) -> None:
+        self._out.load(song, start_ms, autoplay)
         self.trackChanged.emit()
 
     def _start(self, songs: list[Song], start: int | None = 0) -> None:
@@ -56,13 +58,16 @@ class Player(QObject):
         self._queue_model.set_items(self._queue.items)
         self._load(song)
 
-    def _on_status(self, status):
-        if status == QMediaPlayer.MediaStatus.EndOfMedia:
-            if self._queue.has_next:
-                self._load(self._queue.next())
-            else:
-                self._player.stop()
-                self.playingChanged.emit()
+    def _on_ended(self):
+        if self._queue.has_next:
+            self._load(self._queue.next())
+        else:
+            self._out.stop()
+            self.playingChanged.emit()
+
+    def _on_lost(self, message: str):
+        self.errorOccurred.emit(message)
+        self._switch("", keep_playing=False)  # back to this computer, paused
 
     def _song(self) -> Song | None:
         return self._queue.current
@@ -131,34 +136,111 @@ class Player(QObject):
 
     @Property(bool, notify=playingChanged)
     def playing(self):
-        return self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        return self._out.state == "Playing"
 
     @Property(str, notify=playingChanged)
     def playbackStatus(self):
         """"Playing", "Paused" or "Stopped" (MPRIS vocabulary)."""
-        state = self._player.playbackState()
-        if state == QMediaPlayer.PlaybackState.PlayingState:
-            return "Playing"
-        if state == QMediaPlayer.PlaybackState.PausedState:
-            return "Paused"
-        return "Stopped"
+        return self._out.state
 
     @Property(int, notify=positionChanged)
     def position(self):
-        return self._player.position()
+        return self._out.position
 
     @Property(int, notify=durationChanged)
     def duration(self):
         # Fall back to the duration known from the server while loading.
-        return self._player.duration() or (self._song().duration * 1000 if self._song() else 0)
+        return self._out.duration or (self._song().duration * 1000 if self._song() else 0)
 
     @Property(float, notify=volumeChanged)
     def volume(self):
-        return self._output.volume()
+        return self._out.volume
 
     @volume.setter
     def volume(self, value):
-        self._output.setVolume(max(0.0, min(1.0, value)))
+        self._out.volume = max(0.0, min(1.0, value))
+
+    @Property(bool, notify=outputChanged)
+    def volumeAdjustable(self):
+        """False on this computer: the system volume applies (no volume control in Kpod)."""
+        return self._out.adjustable
+
+    @Slot()
+    def volumeUp(self):
+        self._step_volume(+1)
+
+    @Slot()
+    def volumeDown(self):
+        self._step_volume(-1)
+
+    def _step_volume(self, direction: int) -> None:
+        if self._out.adjustable:
+            # Fine steps: some devices (soundbars) are already loud at a few percent.
+            self.volume = round(self._out.volume + direction * VOLUME_STEP, 2)
+
+    # -- outputs ---------------------------------------------------------------
+
+    def set_cast_devices(self, devices: "cast.CastDevices") -> None:
+        """Offer these Cast devices as outputs (see app.py)."""
+        self._devices = devices
+        self.outputChanged.emit()
+
+    @Property(bool, notify=outputChanged)
+    def castAvailable(self):
+        return self._devices is not None
+
+    @Property(QObject, notify=outputChanged)
+    def outputs(self):
+        """Cast devices found on the network (a list model: itemId, name, model)."""
+        return self._devices.model if self._devices else self._empty_devices
+
+    @Property(str, notify=outputChanged)
+    def output(self):
+        """Id of the Cast device playing, "" for this computer."""
+        return self._output_id
+
+    @Property(str, notify=outputChanged)
+    def outputName(self):
+        return self._out.name
+
+    @Slot(str)
+    def setOutput(self, device_id):
+        """Play on a Cast device ("" = this computer), carrying on the current song where it is."""
+        self._switch(device_id, keep_playing=True)
+
+    def _switch(self, device_id: str, keep_playing: bool) -> None:
+        if device_id == self._output_id:
+            return
+        info = self._devices.info(device_id) if device_id and self._devices else None
+        if device_id and info is None:
+            self.errorOccurred.emit("This device is no longer available")
+            return
+        position, was_playing = self._out.position, self._out.state == "Playing"
+        old = self._out
+        if info is None:
+            self._out, self._output_id = self._local, ""
+        else:
+            self._out = cast.CastOutput(info, self._devices.zconf, self._client, self)
+            self._output_id = device_id
+            self._attach(self._out)
+        if old is not self._local:
+            old.close()  # deletes itself once the device is released
+        else:
+            old.load(None)
+        if (song := self._song()) is not None:
+            self._out.load(song, position, was_playing and keep_playing)
+        self.outputChanged.emit()
+        self.playingChanged.emit()
+        self.positionChanged.emit()
+        self.durationChanged.emit()
+        self.volumeChanged.emit()
+
+    def shutdown(self) -> None:
+        """Stop and release a Cast device (at exit)."""
+        self._queue.clear()
+        if self._out is not self._local:
+            self._out.close(wait=True)
+        self._local.close()
 
     # -- slots -----------------------------------------------------------------
 
@@ -187,25 +269,25 @@ class Player(QObject):
     @Slot()
     def play(self):
         if self.hasTrack:
-            self._player.play()
+            self._out.play()
 
     @Slot()
     def pause(self):
-        self._player.pause()
+        self._out.pause()
 
     @Slot()
     def stopPlayback(self):
         """Stop but keep the queue (MPRIS Stop)."""
-        self._player.stop()
+        self._out.stop()
 
     @Slot()
     def togglePlay(self):
         if not self.hasTrack:
             return
         if self.playing:
-            self._player.pause()
+            self._out.pause()
         else:
-            self._player.play()
+            self._out.play()
 
     @Slot()
     def next(self):
@@ -215,7 +297,7 @@ class Player(QObject):
     @Slot()
     def previous(self):
         # Like most players: restart the song unless it just started.
-        if self._player.position() > 3000 or not self._queue.has_previous:
+        if self._out.position > 3000 or not self._queue.has_previous:
             self.seek(0)
         else:
             self._load(self._queue.previous())
@@ -223,7 +305,7 @@ class Player(QObject):
     @Slot(int)
     def seek(self, ms):
         ms = max(0, ms)
-        self._player.setPosition(ms)
+        self._out.seek(ms)
         self.seeked.emit(ms)
 
     @Slot()

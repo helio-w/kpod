@@ -76,7 +76,9 @@ def test_seek_and_volume(player, songs):
     player.playList(songs, 0)
     player.seek(-5)
     assert seeks == [0]
-    player.volume = 3
+    player.volume = 0.2  # this computer: the system volume applies, Kpod stays at full level
+    assert player.volume == 1.0 and not player.volumeAdjustable
+    player.volumeDown()
     assert player.volume == 1.0
 
 

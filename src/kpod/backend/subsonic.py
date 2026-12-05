@@ -202,9 +202,10 @@ class SubsonicClient:
         entries = self._get("getPlaylist", id=playlist_id).get("playlist", {}).get("entry", [])
         return [_song(s) for s in entries]
 
-    def stream_url(self, song_id: str) -> str:
-        """URL of the song's audio stream (as configured on the server)."""
-        return self._url("stream", {"id": song_id})
+    def stream_url(self, song_id: str, fmt: str | None = None, max_bit_rate: int | None = None) -> str:
+        """URL of the song's audio stream: as configured on the server by default; `fmt="raw"` for
+        the original file (seekable with Range requests), or a format to transcode to."""
+        return self._url("stream", {"id": song_id, "format": fmt, "maxBitRate": max_bit_rate})
 
     def download(self, song_id: str, dest: Path) -> None:
         """Save the song's original file (not transcoded) to `dest`, in chunks."""

@@ -1,4 +1,5 @@
 import gc
+import logging
 import os
 import signal
 import sys
@@ -11,6 +12,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication
 
 from .bridge import Backend
+from .cast import CastDevices, available as cast_available
 from .models import FilterModel
 from .mpris import start_mpris
 
@@ -29,6 +31,8 @@ def main() -> int:
     app.setDesktopFileName("org.kde.kpod")
     app.setWindowIcon(QIcon.fromTheme("audio-headphones"))
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in a terminal quits
+    if os.environ.get("KPOD_DEBUG"):  # e.g. what pychromecast sends to and gets from a device
+        logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(name)s: %(message)s")
 
     qmlRegisterType(FilterModel, "org.kde.kpod", 1, 0, "FilterModel")
     backend = Backend()
@@ -39,6 +43,10 @@ def main() -> int:
         return 1
 
     window = engine.rootObjects()[0]
+    devices = CastDevices()
+    if cast_available():
+        devices.start()  # mDNS discovery threads
+        backend.player.set_cast_devices(devices)
     mpris = start_mpris(backend.player, backend.client)
     if mpris:
         mpris.raiseRequested.connect(lambda: (window.show(), window.raise_(), window.requestActivate()))
@@ -52,10 +60,12 @@ def main() -> int:
     # the QApplication last, so Qt is fully cleaned up before plugins (e.g. the
     # KDE style) run their own static destructors.
     backend.player.stop()
+    backend.player.shutdown()  # releases a Cast device (its session ends)
+    devices.stop()
     backend.shutdown()  # cancel a running sync, wait for it to save the device state
     del window, engine
     gc.collect()
-    del mpris, backend
+    del mpris, backend, devices
     gc.collect()
     app.shutdown()
     return code

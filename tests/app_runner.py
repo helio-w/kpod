@@ -19,10 +19,25 @@ from conftest import MemoryKeyring  # noqa: E402
 import kpod.ui.app as app  # noqa: E402
 import kpod.ui.bridge  # noqa: E402
 from kpod.backend import Device  # noqa: E402
+from kpod.ui.cast import CastDevice  # noqa: E402
 
 # A fake USB drive instead of the real /run/media.
 DEVICE = Device("test-device", "Test Stick", os.environ["KPOD_TEST_DEVICE"], "usb")
 kpod.ui.bridge.find_devices = lambda: [DEVICE]
+
+
+class NoNetworkCastDevices(app.CastDevices):
+    """A listed Cast device, without mDNS on the real network (and nothing to connect to)."""
+
+    def start(self):
+        self.model.set_items([CastDevice("fake-cast", "Fake Speaker", "Fake")])
+
+    def stop(self):
+        pass
+
+
+app.CastDevices = NoNetworkCastDevices
+app.cast_available = lambda: True
 
 wallet = MemoryKeyring()
 wallet.set_password("kpod", os.environ["KPOD_TEST_ACCOUNT"], os.environ["KPOD_TEST_PASSWORD"])
@@ -36,6 +51,8 @@ STEPS = [
     "playerBar.queuePopup.open()",
     "backend.player.shuffle = true",
     "playerBar.queuePopup.close()",
+    "playerBar.outputMenu.popup(playerBar, 0, 0)",
+    "playerBar.outputMenu.close()",
     "root.showSection(albumsPage)",
     "pageStack.items[0].flickable.itemAtIndex(0).clicked()",  # album detail pane
     "root.openPinMenu('album', 'al2', 'Album 2', 'al2', pageStack.items[0], 10, 10)",

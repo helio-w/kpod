@@ -76,7 +76,8 @@ Controls.Popup {
                                 Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                 Layout.preferredHeight: Kirigami.Units.iconSizes.small
                                 visible: row.current
-                                source: popup.player.playing ? "media-playback-playing" : "media-playback-paused"
+                                source: popup.player.playing ? "media-playback-playing"
+                                                             : "media-playback-paused"
                                 selected: row.selected
                             }
                             Controls.Label {

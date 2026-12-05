@@ -14,6 +14,8 @@ albums, songs and playlists, with multi-library support, and syncs them to remov
 - `keyring` is the only PyPI dependency. `dbus-python` (MPRIS) is a system package and optional.
 - Device sync uses `ffmpeg` (conversions) and `libgpod` (iPods, through ctypes: no Python bindings),
   both system packages and both optional.
+- Google Cast uses `python-pychromecast` (system package, optional: `ui/cast.py` guards the import
+  and the output button is hidden without it). No aiohttp: the local server is a stdlib proxy.
 
 ```sh
 uv venv --system-site-packages --python /usr/bin/python3   # first time only
@@ -35,6 +37,7 @@ src/kpod/
     pins.py       PinStore: items pinned to the sidebar, per account, JSON
     queue.py      PlayQueue: items in play order, current index, shuffle (restorable order)
     covers.py     CoverCache: cover art downloaded to a local file (for MPRIS)
+    cast_proxy.py StreamProxy: tokenized LAN URLs relaying Navidrome (Range included), cast_stream()
     devices.py    find_devices() (mounts under /run/media/$USER), DeviceStore: per-device settings
     sync/         device sync (steps documented in docs/sync.md):
       formats.py  output()/fingerprint(): copy or convert (ffmpeg), per format setting
@@ -48,7 +51,9 @@ src/kpod/
     app.py        entry point (kpod:main -> ui.app.main): QApplication, QML engine, MPRIS, teardown
     bridge.py     Backend (QObject, context property `backend`): models, slots, worker threads
     models.py     DataclassListModel (dataclass fields as roles), FilterModel (QSortFilterProxyModel)
-    player.py     Player: QMediaPlayer + PlayQueue, exposed as `backend.player`
+    player.py     Player: PlayQueue + the current output, exposed as `backend.player`
+    outputs.py    Output interface; LocalOutput (QMediaPlayer)
+    cast.py       CastDevices (mDNS discovery), CastOutput (one device, pychromecast)
     mpris.py      MPRIS2 D-Bus service (dbus-python on the GLib main loop Qt also runs on)
     qml/          Main.qml (window, sidebar, navigation), ListPage.qml (filterable list base),
                   ListItem.qml (shared row style), *Page.qml, DevicePage.qml, PlayerBar.qml,
@@ -79,6 +84,16 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   `queueIndex` and `shuffle` (also MPRIS `Shuffle`). Clicking a song plays its (filtered) list from
   it; "Play" on an artist/album/playlist is `backend.playItem(kind, id)` (songs from `expand()`,
   the sync's selection expansion). No queue persistence, no repeat (user's choice).
+- Outputs: the Player drives one `Output` (`outputs.py`): this computer or a Cast device
+  (`setOutput(id)`, switching carries the song and position on). `CastOutput` runs every
+  pychromecast call on one worker thread (blocking, in order) and gets its statuses through queued
+  signals; it plays with the Default Media Receiver from a `StreamProxy` bound to the LAN address
+  that routes to the device (Navidrome may be unreachable from it, and its URLs carry the token).
+  The device's end of song (`IDLE`/`FINISHED`) makes the Player play the next queue song. Device
+  lost or unreachable: back to this computer, paused. Volume: only a Cast device's (`adjustable`,
+  −/+ buttons, `VOLUME_STEP` 1%: a soundbar is loud at a few percent, a slider was too coarse); on
+  this computer Kpod stays at full level and the system volume applies (user's choice). Discovery starts in `app.py`; teardown
+  releases the device (`quit_app`, `disconnect`) and stops discovery before the engine goes.
 - `Backend` polls `find_devices()` every 3 s; sync runs on its own thread (`syncDevice`,
   `cancelSync`), and `Backend.shutdown()` cancels and joins it at exit.
 
@@ -108,7 +123,7 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   (`popup(item, x, y)`): the cursor position is unreliable on Wayland. `SearchField.delaySearch`
   waits ~2 s; leave it off.
 - **Credentials in URLs**: Subsonic URLs carry the auth token. Never hand them to other processes
-  (MPRIS uses `CoverCache` files). Cover URLs use a fixed per-session salt so identical covers share
+  (MPRIS uses `CoverCache` files; a Cast device gets `StreamProxy` URLs). Cover URLs use a fixed per-session salt so identical covers share
   a URL and hit Qt's image cache; API calls use a fresh salt.
 - **dbus-python**: `dbus.service.Object` uses `self._name` internally; don't use that attribute
   name (overwriting the `BusName` reference released the MPRIS name).
@@ -143,6 +158,15 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
 - Qt tests `pytest.importorskip` PySide6; backend tests run without Qt. Sync tests need `ffmpeg`,
   iPod tests `libgpod`: both are skipped when missing. Library "2" of the fake server has one FLAC,
   one MP3 and one Opus song (generated with ffmpeg) for format handling.
+- **Cast and firewalls**: control goes out to the device (port 8009), but the device connects back
+  to `StreamProxy` to fetch the audio: an incoming connection, dropped by a default-deny firewall
+  (the user runs ufw) with no error anywhere. Hence a fixed port (`cast_proxy.PORT`, 45770, random
+  only as a fallback) that a rule can allow (README). The proxy logs each request (`KPOD_DEBUG=1`).
+- **pychromecast** (14.x): `play_media` defaults to `stream_type="LIVE"` (not seekable): pass
+  `BUFFERED`. A `seek` resumes playback (`resumeState: PLAYBACK_START`), so a seek while paused is
+  kept until play. Use `browser.stop_discovery()` (the module function is deprecated).
+- Tests never touch a real Cast device or mDNS: `test_cast.py` uses fake device objects (and patches
+  `kpod.ui.cast.pychromecast`), `app_runner.py` replaces `CastDevices` with a fixed list.
 - Tests never scan the real `/run/media`: patch `kpod.ui.bridge.find_devices` (see `test_bridge.py`,
   `app_runner.py`) and use tmp dirs as devices; a fake iPod is a tmp dir with
   `iPod_Control/Device/SysInfo` holding `ModelNumStr: xC297` and a `FirewireGuid`.
@@ -169,7 +193,8 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
 - License: AGPL-3.0-or-later (`LICENSE`, `license` in `pyproject.toml` and the PKGBUILD); keep
   them in sync. AGPL is a common license on Arch, so the PKGBUILD doesn't install the text.
 - Runtime deps are the system packages (`pyside6`, `kirigami`, `qqc2-desktop-style`,
-  `qt6-multimedia(-ffmpeg)`, `python-keyring`, `ffmpeg`; optional `python-dbus`, `libgpod`);
+  `qt6-multimedia(-ffmpeg)`, `python-keyring`, `ffmpeg`; optional `python-dbus`, `libgpod`,
+  `python-pychromecast`);
   add new runtime deps there. Non-Python files under `src/kpod/` (QML) are included in the
   wheel automatically by uv_build.
 
