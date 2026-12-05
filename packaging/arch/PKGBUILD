@@ -5,7 +5,7 @@
 
 pkgname=kpod-git
 _pkgname=kpod
-pkgver=0.5.0.r8.gc50ac5d
+pkgver=0.6.0.r12.gbf9b718
 pkgrel=1
 pkgdesc="KDE (Kirigami) player for a Navidrome music server, with sync to USB drives and iPods"
 arch=('any')
@@ -35,6 +35,9 @@ pkgver() {
 
 build() {
   cd "$_pkgname"
+  # makepkg keeps src/ between runs: drop wheels of previous versions, or package() would
+  # install them all (each one has /usr/bin/kpod).
+  rm -rf dist
   python -m build --wheel --no-isolation
 }
 
