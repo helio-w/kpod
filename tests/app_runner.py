@@ -31,10 +31,18 @@ keyring.set_keyring(wallet)
 STEPS = [
     "root.showSection(songsPage)",
     "pageStack.items[0].flickable.itemAtIndex(0).clicked()",  # plays the first song
+    "root.openSongMenu(pageStack.items[0].filterModel, 1, pageStack.items[0], 10, 10)",
+    "songMenu.close()",
+    "playerBar.queuePopup.open()",
+    "backend.player.shuffle = true",
+    "playerBar.queuePopup.close()",
     "root.showSection(albumsPage)",
     "pageStack.items[0].flickable.itemAtIndex(0).clicked()",  # album detail pane
     "root.openPinMenu('album', 'al2', 'Album 2', 'al2', pageStack.items[0], 10, 10)",
     "pinMenu.close()",
+    "backend.playItem('album', 'al2')",
+    "playerBar.queuePopup.open()",
+    "playerBar.queuePopup.close()",
     "backend.toggleSyncItem('test-device', 'album', 'al2', 'Album 2', 'al2')",
     "root.openDevice('test-device')",
     "backend.planSync('test-device')",  # opens the confirmation dialog

@@ -7,7 +7,7 @@ from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from kpod.backend import (
     FORMATS, MAX_PARALLEL, Album, Artist, Config, Device, DeviceStore, Pin, PinStore, Playlist, Result, Song,
-    SubsonicClient, clear_config, find_devices, formats_for, load_config, make_plan, save_config,
+    SubsonicClient, clear_config, expand, find_devices, formats_for, load_config, make_plan, save_config,
     sync_device,
 )
 
@@ -420,6 +420,14 @@ class Backend(QObject):
     def loadPlaylistSongs(self, playlist_id):
         self._detail_songs.set_items([])
         self._run(lambda: self._client.playlist_songs(playlist_id), self._detail_songs.set_items)
+
+    @Slot(str, str)
+    def playItem(self, kind, item_id):
+        """Replace the play queue with the songs of an artist, album or playlist."""
+        if not self._client:
+            return
+        client, pick = self._client, Pin(kind, item_id, "", "")
+        self._run(lambda: expand([pick], client)[0], self._player.play_songs)
 
     @Slot(str, str, str, str)
     def togglePin(self, kind, item_id, name, cover_art):

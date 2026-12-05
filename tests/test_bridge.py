@@ -185,3 +185,14 @@ def test_device_settings_need_login(make_backend, stick):
     assert backend.deviceInfo("stick-uuid") == {} and backend.syncKeys == {}
     backend.syncDevice("stick-uuid")
     assert not backend.syncing
+
+
+def test_play_item(make_backend, server, wait):
+    save_config(Config(server.url, USER, PASSWORD))
+    backend = make_backend()
+    backend.player.volume = 0.0
+    for kind, item_id in [("album", "al2"), ("artist", "ar2"), ("playlist", "p1")]:
+        backend.player.stop()
+        backend.playItem(kind, item_id)
+        wait(lambda: backend.player.queue.count == 3)
+        assert backend.player.currentId == "s2-0" and backend.player.queueIndex == 0

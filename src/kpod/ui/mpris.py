@@ -50,6 +50,7 @@ class Mpris(QObject):
         player.playingChanged.connect(
             lambda: self._service.changed(PLAYER_IFACE, "PlaybackStatus"))
         player.volumeChanged.connect(lambda: self._service.changed(PLAYER_IFACE, "Volume"))
+        player.shuffleChanged.connect(lambda: self._service.changed(PLAYER_IFACE, "Shuffle"))
         player.seeked.connect(lambda ms: self._service.Seeked(dbus.Int64(ms * 1000)))
         self._coverReady.connect(self._on_cover)
 
@@ -96,6 +97,7 @@ class Mpris(QObject):
                 "MaximumRate": dbus.Double(1.0),
                 "Metadata": dbus.Dictionary(self.metadata(), signature="sv"),
                 "Volume": dbus.Double(p.volume),
+                "Shuffle": dbus.Boolean(p.shuffle),
                 "Position": dbus.Int64(p.position * 1000),
                 "CanGoNext": p.hasNext,
                 "CanGoPrevious": p.hasTrack,
@@ -228,6 +230,8 @@ if dbus is not None:
         def Set(self, interface, name, value):
             if interface == PLAYER_IFACE and name == "Volume":
                 self.player.volume = float(value)
+            elif interface == PLAYER_IFACE and name == "Shuffle":
+                self.player.shuffle = bool(value)
             else:
                 raise dbus.exceptions.DBusException(
                     f"Property {name} is read-only", name="org.freedesktop.DBus.Error.PropertyReadOnly")

@@ -26,6 +26,15 @@ ListPage {
         readonly property bool current: backend.player.currentId === itemId
 
         onClicked: backend.player.playList(page.filterModel, index)
+        // Explicit position: the cursor position is unreliable on Wayland.
+        onPressAndHold: applicationWindow().openSongMenu(page.filterModel, index, songDelegate,
+                                                         width / 2, height / 2)
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: eventPoint => applicationWindow().openSongMenu(page.filterModel, songDelegate.index,
+                                                                    songDelegate, eventPoint.position.x,
+                                                                    eventPoint.position.y)
+        }
 
         contentItem: RowLayout {
             spacing: Kirigami.Units.largeSpacing

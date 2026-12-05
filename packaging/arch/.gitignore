@@ -1,0 +1,5 @@
+# makepkg output
+/kpod/
+/pkg/
+/src/
+*.pkg.tar.*

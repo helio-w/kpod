@@ -8,6 +8,7 @@ Controls.ToolBar {
     id: bar
 
     readonly property QtObject player: backend.player
+    readonly property alias queuePopup: queuePopup
 
     position: Controls.ToolBar.Footer
     padding: Kirigami.Units.smallSpacing
@@ -75,6 +76,39 @@ Controls.ToolBar {
             Controls.ToolTip.text: text
             Controls.ToolTip.visible: hovered
             Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+
+        Controls.ToolButton {
+            icon.name: "media-playlist-shuffle"
+            text: qsTr("Shuffle")
+            checkable: true
+            checked: bar.player.shuffle
+            onToggled: bar.player.shuffle = checked
+            display: Controls.AbstractButton.IconOnly
+            Controls.ToolTip.text: text
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+        Controls.ToolButton {
+            id: queueButton
+            icon.name: "view-media-playlist"
+            text: qsTr("Queue")
+            checkable: true
+            // A click toggles `checked` itself; this puts it back in line with the popup.
+            Binding on checked { value: queuePopup.visible }
+            onClicked: queuePopup.visible ? queuePopup.close() : queuePopup.open()
+            display: Controls.AbstractButton.IconOnly
+            Controls.ToolTip.text: text
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+            QueuePopup {
+                id: queuePopup
+                // Presses on the button toggle it (see onClicked), not close-then-reopen.
+                closePolicy: Controls.Popup.CloseOnEscape | Controls.Popup.CloseOnPressOutsideParent
+                x: 0
+                y: -height - Kirigami.Units.smallSpacing
+            }
         }
 
         Controls.Label {

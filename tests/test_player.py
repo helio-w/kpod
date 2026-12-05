@@ -78,3 +78,38 @@ def test_seek_and_volume(player, songs):
     assert seeks == [0]
     player.volume = 3
     assert player.volume == 1.0
+
+
+def test_queue_model_and_jump(player, songs):
+    player.playList(songs, 0)
+    assert [s.id for s in player.queue.items()] == ["s0", "s1", "s2"] and player.queueIndex == 0
+    player.playIndex(2)
+    assert player.currentId == "s2" and player.queueIndex == 2 and not player.hasNext
+    player.playIndex(9)  # out of range: ignored
+    assert player.currentId == "s2"
+    player.playOne(songs, 1)
+    assert [s.id for s in player.queue.items()] == ["s1"]
+    player.stop()
+    assert player.queue.count == 0 and player.queueIndex == -1
+
+
+def test_shuffle(player, qapp):
+    model = DataclassListModel(Song)
+    model.set_items([Song(f"s{i}", f"Song {i}", "Artist", "Album", i, 1, "al1", "wav", 128, 8000, 16)
+                     for i in range(30)])
+    changes = []
+    player.shuffleChanged.connect(lambda: changes.append(player.shuffle))
+    player.playList(model, 4)
+    player.shuffle = True
+    order = [s.id for s in player.queue.items()]
+    assert order[:5] == ["s0", "s1", "s2", "s3", "s4"] and order != [s.id for s in model.items()]
+    assert player.currentId == "s4" and player.queueIndex == 4
+    player.next()
+    current = player.currentId
+    player.shuffle = False
+    assert [s.id for s in player.queue.items()] == [s.id for s in model.items()]
+    assert player.currentId == current and player.queueIndex == int(current[1:])
+    assert changes == [True, False]
+    player.shuffle = True
+    player.playList(model, 10)  # a new queue starts with the clicked song, the rest shuffled
+    assert player.currentId == "s10" and player.queueIndex == 0 and player.shuffle

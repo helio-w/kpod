@@ -71,6 +71,12 @@ Kirigami.ApplicationWindow {
                  playlist: "view-media-playlist" }[kind] ?? "window-pin"
     }
 
+    function openSongMenu(model, row, parentItem, x, y) {
+        songMenu.model = model
+        songMenu.row = row
+        songMenu.popup(parentItem, x, y)
+    }
+
     function openPinMenu(kind, id, name, cover, parentItem, x, y) {
         pinMenu.kind = kind
         pinMenu.itemId = id
@@ -347,8 +353,21 @@ Kirigami.ApplicationWindow {
     Component { id: detailSongsPage; SongsPage { model: backend.detailSongs } }
     Component { id: devicePage; DevicePage {} }
 
+    // Context menu of songs (see SongsPage).
+    Controls.Menu {
+        id: songMenu
+        property QtObject model
+        property int row
+
+        Controls.MenuItem {
+            text: qsTr("Play")
+            icon.name: "media-playback-start"
+            onTriggered: backend.player.playOne(songMenu.model, songMenu.row)
+        }
+    }
+
     // Shared context menu of artists, albums and playlists (see ListItem.openPinMenu):
-    // pin to the sidebar, pick for a plugged device.
+    // play, pin to the sidebar, pick for a plugged device.
     Controls.Menu {
         id: pinMenu
         property string kind
@@ -357,6 +376,12 @@ Kirigami.ApplicationWindow {
         property string cover
         readonly property string key: `${kind}:${itemId}`
         readonly property bool pinned: backend.pinnedKeys.includes(key)
+
+        Controls.MenuItem {
+            text: qsTr("Play")
+            icon.name: "media-playback-start"
+            onTriggered: backend.playItem(pinMenu.kind, pinMenu.itemId)
+        }
 
         Controls.MenuItem {
             text: pinMenu.pinned ? qsTr("Unpin from Sidebar") : qsTr("Pin to Sidebar")
@@ -375,7 +400,7 @@ Kirigami.ApplicationWindow {
                 onTriggered: backend.toggleSyncItem(itemId, pinMenu.kind, pinMenu.itemId, pinMenu.name,
                                                     pinMenu.cover)
             }
-            onObjectAdded: (index, object) => pinMenu.insertItem(index + 1, object)
+            onObjectAdded: (index, object) => pinMenu.insertItem(index + 2, object)  // after Play, Pin
             onObjectRemoved: (index, object) => pinMenu.removeItem(object)
         }
     }

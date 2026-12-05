@@ -7,6 +7,8 @@ from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
 from kpod.backend import PlayQueue, Song, SubsonicClient
 
+from .models import DataclassListModel
+
 
 class Player(QObject):
     trackChanged = Signal()
@@ -14,6 +16,7 @@ class Player(QObject):
     positionChanged = Signal()
     durationChanged = Signal()
     volumeChanged = Signal()
+    shuffleChanged = Signal()
     seeked = Signal(int)  # new position (ms), after an explicit seek
     errorOccurred = Signal(str)
 
@@ -21,6 +24,7 @@ class Player(QObject):
         super().__init__(parent)
         self._client = client
         self._queue: PlayQueue[Song] = PlayQueue()
+        self._queue_model = DataclassListModel(Song, self)  # the queue in play order
         self._output = QAudioOutput(self)
         self._output.setVolume(0.8)
         self._player = QMediaPlayer(self)
@@ -45,6 +49,12 @@ class Player(QObject):
             self._player.setSource(QUrl(client.stream_url(song.id)))
             self._player.play()
         self.trackChanged.emit()
+
+    def _start(self, songs: list[Song], start: int | None = 0) -> None:
+        """Replace the queue and play."""
+        song = self._queue.set(songs, start)
+        self._queue_model.set_items(self._queue.items)
+        self._load(song)
 
     def _on_status(self, status):
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
@@ -87,6 +97,29 @@ class Player(QObject):
     @Property(str, notify=trackChanged)
     def coverArt(self):
         return self._song().cover_art if self._song() else ""
+
+    @Property(QObject, constant=True)
+    def queue(self):
+        """The queue, in play order (a song list model)."""
+        return self._queue_model
+
+    @Property(int, notify=trackChanged)
+    def queueIndex(self):
+        """Row of the current song in `queue` (-1 if none)."""
+        return self._queue.index
+
+    @Property(bool, notify=shuffleChanged)
+    def shuffle(self):
+        return self._queue.shuffle
+
+    @shuffle.setter
+    def shuffle(self, on):
+        if on == self._queue.shuffle:
+            return
+        self._queue.shuffle = on
+        self._queue_model.set_items(self._queue.items)
+        self.shuffleChanged.emit()
+        self.trackChanged.emit()  # same song, new position in the queue and next/previous
 
     @Property(bool, notify=trackChanged)
     def hasNext(self):
@@ -132,7 +165,24 @@ class Player(QObject):
     @Slot(QObject, int)
     def playList(self, model, row):
         """Play the songs of a list model (filtered or not), starting at row."""
-        self._load(self._queue.set(model.items(), row))
+        self._start(model.items(), row)
+
+    @Slot(QObject, int)
+    def playOne(self, model, row):
+        """Play only the song at `row` of a list model."""
+        items = model.items()
+        if 0 <= row < len(items):
+            self._start([items[row]])
+
+    def play_songs(self, songs: list[Song]) -> None:
+        """Replace the queue with `songs` and play the first (with shuffle: a random one)."""
+        self._start(songs, None)
+
+    @Slot(int)
+    def playIndex(self, row):
+        """Jump to a song of the queue."""
+        if (song := self._queue.jump(row)) is not None:
+            self._load(song)
 
     @Slot()
     def play(self):
@@ -179,4 +229,5 @@ class Player(QObject):
     @Slot()
     def stop(self):
         self._queue.clear()
+        self._queue_model.set_items([])
         self._load(None)

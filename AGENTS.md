@@ -33,7 +33,7 @@ src/kpod/
     config.py     server URL/username in config.json, password in the keyring (KWallet)
     search.py     local filtering: normalize() (case/accents/punctuation), search_key(), matches()
     pins.py       PinStore: items pinned to the sidebar, per account, JSON
-    queue.py      PlayQueue: ordered items + current index
+    queue.py      PlayQueue: items in play order, current index, shuffle (restorable order)
     covers.py     CoverCache: cover art downloaded to a local file (for MPRIS)
     devices.py    find_devices() (mounts under /run/media/$USER), DeviceStore: per-device settings
     sync/         device sync (steps documented in docs/sync.md):
@@ -51,7 +51,8 @@ src/kpod/
     player.py     Player: QMediaPlayer + PlayQueue, exposed as `backend.player`
     mpris.py      MPRIS2 D-Bus service (dbus-python on the GLib main loop Qt also runs on)
     qml/          Main.qml (window, sidebar, navigation), ListPage.qml (filterable list base),
-                  ListItem.qml (shared row style), *Page.qml, DevicePage.qml, PlayerBar.qml, ...
+                  ListItem.qml (shared row style), *Page.qml, DevicePage.qml, PlayerBar.qml,
+                  QueuePopup.qml (the queue, opened from the player bar), ...
 data/org.kde.kpod.desktop   desktop entry (not installed by anything)
 tests/            pytest: one file per module, plus test_app.py (whole app in a subprocess)
 ```
@@ -74,6 +75,10 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   covers (iPod), add (pool downloads/converts ahead, the sync thread writes in order), playlists,
   checkpoint (every `CHECKPOINT` songs and always at the end). Targets implement
   `sync/target.py`; keep all device writes on the sync thread (libgpod isn't thread-safe).
+- Playback: `Player` owns a `PlayQueue`; QML sees `backend.player.queue` (songs in play order),
+  `queueIndex` and `shuffle` (also MPRIS `Shuffle`). Clicking a song plays its (filtered) list from
+  it; "Play" on an artist/album/playlist is `backend.playItem(kind, id)` (songs from `expand()`,
+  the sync's selection expansion). No queue persistence, no repeat (user's choice).
 - `Backend` polls `find_devices()` every 3 s; sync runs on its own thread (`syncDevice`,
   `cancelSync`), and `Backend.shutdown()` cancels and joins it at exit.
 
@@ -180,6 +185,8 @@ For UI work the tests don't cover, run the app the way `test_app.py` does and in
 - Hook `QApplication.exec` to schedule steps with `QTimer.singleShot`; evaluate QML with
   `QQmlExpression(QQmlEngine.contextForObject(window), window, "...")`; screenshots with
   `window.grabWindow()`; keys with `QTest.keyClick(window, ch)` (`keyClicks` is widgets-only).
+  Offscreen screenshots can keep stale strips of what was drawn before (e.g. a page behind a
+  popup): resize the window by a pixel before grabbing if something looks see-through.
 - Check exit code and `coredumpctl list` after runs.
 - MPRIS registers on the real session bus: test with a separate dbus-python client process.
 

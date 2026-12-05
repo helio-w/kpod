@@ -11,6 +11,7 @@
 from .engine import CHECKPOINT, Result, sync_device
 from .formats import SyncError, output
 from .ipod import is_signed
-from .plan import Plan, make_plan
+from .plan import Plan, expand, make_plan
 
-__all__ = ["CHECKPOINT", "Plan", "Result", "SyncError", "is_signed", "make_plan", "output", "sync_device"]
+__all__ = ["CHECKPOINT", "Plan", "Result", "SyncError", "expand", "is_signed", "make_plan", "output",
+           "sync_device"]
