@@ -180,8 +180,8 @@ class IpodDatabase:
 
     def add_track(self, file: Path, *, title: str, artist: str, album: str, track_nr: int,
                   length_ms: int, bitrate: int, samplerate: int, codec: str, year: int = 0,
-                  artwork: bytes | None = None) -> str:
-        """Copy `file` to the iPod and add it to the database; returns its ipod_path.
+                  artwork: bytes | None = None):
+        """Copy `file` to the iPod and add it to the database; returns the track (see ipod_path).
 
         `artwork` is an image (JPEG/PNG...), scaled by libgpod to the iPod's formats on write().
         """
@@ -202,7 +202,7 @@ class IpodDatabase:
         if not _lib.itdb_cp_track_to_ipod(track, str(file).encode(), ctypes.byref(error)):
             self._forget(track)
             _check(False, error)
-        return self.ipod_path(track)
+        return track
 
     @staticmethod
     def has_artwork(track) -> bool:

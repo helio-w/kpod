@@ -27,7 +27,7 @@ password is stored in KWallet (via Secret Service).
 Plugged-in USB drives and iPods (stock firmware) show up in the sidebar. Right-click an
 artist, album or playlist and choose "Sync to …" (or sync a whole library), pick a format
 and the number of simultaneous downloads on the device's page, then Sync. Kpod owns the music it puts on a device: unpicked songs are removed. This needs
-`ffmpeg`, and `libgpod` for iPods.
+`ffmpeg`, and `libgpod` for iPods. How a sync works: [docs/sync.md](docs/sync.md).
 
 ## Desktop integration
 

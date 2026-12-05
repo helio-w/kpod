@@ -36,8 +36,14 @@ src/kpod/
     queue.py      PlayQueue: ordered items + current index
     covers.py     CoverCache: cover art downloaded to a local file (for MPRIS)
     devices.py    find_devices() (mounts under /run/media/$USER), DeviceStore: per-device settings
-    sync.py       make_plan(), sync_device(): manifest on the device, download, ffmpeg, USB/iPod targets
-    gpod.py       minimal ctypes binding of libgpod (iTunesDB: tracks, playlists, write)
+    sync/         device sync (steps documented in docs/sync.md):
+      formats.py  output()/fingerprint(): copy or convert (ffmpeg), per format setting
+      plan.py     expand() the selection, make_plan(): compare with the manifest (read-only)
+      manifest.py Manifest: what Kpod wrote, stored on the device (.kpod/manifest.json)
+      target.py   Target protocol; usb.py (files + .m3u8), ipod.py (iTunesDB, SysInfo repair)
+      artwork.py  CoverFetcher: iPod covers, once per album
+      engine.py   sync_device(): prune, remove, covers, add (download pool), playlists, checkpoint
+    gpod.py       minimal ctypes binding of libgpod (iTunesDB: tracks, playlists, artwork, write)
   ui/             Qt layer
     app.py        entry point (kpod:main -> ui.app.main): QApplication, QML engine, MPRIS, teardown
     bridge.py     Backend (QObject, context property `backend`): models, slots, worker threads
@@ -62,21 +68,12 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   `$XDG_CONFIG_HOME/kpod/pins.json` (`{"user@url": [pins]}`), `$XDG_CACHE_HOME/kpod/covers/`.
   Password: keyring service `kpod`, key `username@url` (KWallet through Secret Service).
   `$XDG_CONFIG_HOME/kpod/devices.json` (`{"user@url": {fs_uuid: {format, items, library, parallel}}}`).
-- Device sync: each device has `DeviceSettings`: picks (artists, albums, playlists, as `Pin`s), or a
-  whole `library` (`""` = all; picked playlists still become playlist files), a format
-  (`devices.FORMATS`; iPods can't take `original`) and `parallel` downloads (1..`MAX_PARALLEL`). Kpod owns the device: `.kpod/manifest.json` on
-  the device maps song id -> path + format fingerprint, so unpicked songs are removed and songs whose
-  output changed are converted again; on an iPod, iTunesDB tracks not in the manifest are removed.
-  Songs are downloaded (`SubsonicClient.download`, original file) and converted by a
-  `ThreadPoolExecutor` (`parallel` workers, at most 2 x `parallel` songs ahead, each in its own dir of
-  a local `tempfile.TemporaryDirectory`), then written to the device in order by the sync thread
-  (libgpod isn't thread-safe) and deleted locally.
-  iPod covers: `CoverFetcher` (one download per album, small cache) feeds
-  `itdb_track_set_thumbnails_from_data`; libgpod scales them (gdk-pixbuf) and writes the
-  `iPod_Control/Artwork` files on `write()`. Tracks without artwork are planned as `Plan.covers`;
-  songs whose album has no cover are marked `no_cover` in the manifest so they aren't retried. Lossy sources are only
-  re-encoded when the device can't play them. The manifest (and iPod DB) are saved every
-  `CHECKPOINT` songs and in a `finally`, so cancel/unplug/full leave a consistent device.
+- Device sync (**read `docs/sync.md` before changing it**): per-device `DeviceSettings` (picks or a
+  whole library, format, parallel downloads). Kpod owns what it writes: `.kpod/manifest.json` on
+  the device; on an iPod it owns the whole device. Steps: plan (read-only), open, prune, remove,
+  covers (iPod), add (pool downloads/converts ahead, the sync thread writes in order), playlists,
+  checkpoint (every `CHECKPOINT` songs and always at the end). Targets implement
+  `sync/target.py`; keep all device writes on the sync thread (libgpod isn't thread-safe).
 - `Backend` polls `find_devices()` every 3 s; sync runs on its own thread (`syncDevice`,
   `cancelSync`), and `Backend.shutdown()` cancels and joins it at exit.
 
@@ -118,9 +115,9 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   has an empty `SysInfo`) it silently writes an unsigned DB, which the firmware ignores (sync
   "works", no music). `sync.repair_sysinfo()` adds the GUID (= the iPod's USB serial, from sysfs)
   and a model number for known USB products, and `IpodTarget.commit()` checks the hash58 bytes.
-- **Re-exports shadow modules**: `kpod.backend.sync` is the module because the function is named
+- **Re-exports shadow modules**: `kpod.backend.sync` is a package and its entry point is named
   `sync_device`; a function named like its module would replace it as a package attribute (and
-  break `monkeypatch.setattr("kpod.backend.sync.X")`).
+  break `monkeypatch.setattr`). Patch constants where they're used (`kpod.backend.sync.engine.CHECKPOINT`).
 - **`http.client.HTTPException`** (e.g. `RemoteDisconnected`) is not a `URLError`: `SubsonicClient`
   catches it too, or one bad download would abort a whole sync.
 
@@ -144,6 +141,20 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
 - Tests never scan the real `/run/media`: patch `kpod.ui.bridge.find_devices` (see `test_bridge.py`,
   `app_runner.py`) and use tmp dirs as devices; a fake iPod is a tmp dir with
   `iPod_Control/Device/SysInfo` holding `ModelNumStr: xC297` and a `FirewireGuid`.
+
+## Hardware-specific values (known limitations)
+
+- `devices.py`: `05ac` (Apple USB vendor id, all iPods) and `/run/media/$USER` (udisks' default).
+  **Ubuntu/Debian mount under `/media/$USER`**: devices aren't found there (not handled yet).
+- `sync/ipod.py` `SIGNED_MODELS = {"1261": "xB029"}`: USB product id -> a model number libgpod
+  knows, used to repair `SysInfo` so the database gets signed. **iPod Classic only**: nano 3G/4G
+  (`1262`/`1263`, libgpod models A978/B598) need the same hash58 signature but aren't listed, so
+  a reformatted nano would get an unsigned database (silently, no music) and the signature check
+  would not catch it. Nano 5G and later need hash72 (libgpod needs extra files): unsupported.
+- `sync/formats.py` `IPOD_MAX_RATE = 48000`: iPods don't play higher sample rates.
+- Tests use the FireWire GUID `000A270021414D71` and model `xC297`/`xB029` of the user's own
+  iPod Classic. Any 16-hex-digit GUID works (libgpod signs with whatever it's given); the GUID is
+  already in the pushed history of `device-sync`.
 
 ## Checking changes by hand (headless)
 

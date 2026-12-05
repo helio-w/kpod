@@ -55,8 +55,8 @@ def test_round_trip(tmp_path):
     song = tmp_path / "song.mp3"
     song.write_bytes(b"\xff\xfb" + b"\x00" * 1000)
     with gpod.IpodDatabase(mount) as db:  # initialises the empty iPod
-        path = db.add_track(song, title="Jóga", artist="Björk", album="Homogenic", track_nr=2,
-                            length_ms=1000, bitrate=320, samplerate=44100, codec="mp3")
+        path = db.ipod_path(db.add_track(song, title="Jóga", artist="Björk", album="Homogenic", track_nr=2,
+                            length_ms=1000, bitrate=320, samplerate=44100, codec="mp3"))
         db.set_playlists({"Faves": [path], "Empty": []})
         db.write()
     with gpod.IpodDatabase(mount) as db:

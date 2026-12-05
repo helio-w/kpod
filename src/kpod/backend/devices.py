@@ -81,7 +81,8 @@ def find_devices(mountinfo: Path = Path("/proc/self/mountinfo"), media: Path | N
         apple = _apple_usb(source, sysfs)
         ipod = apple is not None or (mount / "iPod_Control").is_dir()
         product, serial = apple or ("", "")
-        devices.append(Device(uuids[source], mount.name, str(mount), "ipod" if ipod else "usb", product, serial))
+        kind = "ipod" if ipod else "usb"
+        devices.append(Device(uuids[source], mount.name, str(mount), kind, product, serial))
     return sorted(devices, key=lambda d: d.name.casefold())
 
 

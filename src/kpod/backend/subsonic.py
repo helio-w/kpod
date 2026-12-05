@@ -26,6 +26,10 @@ class SubsonicError(Exception):
     pass
 
 
+class NoCoverArt(SubsonicError):
+    """The server answered, but has no cover image for this id."""
+
+
 @dataclass(frozen=True)
 class Library:
     id: str
@@ -195,7 +199,8 @@ class SubsonicClient:
         ]
 
     def playlist_songs(self, playlist_id: str) -> list[Song]:
-        return [_song(s) for s in self._get("getPlaylist", id=playlist_id).get("playlist", {}).get("entry", [])]
+        entries = self._get("getPlaylist", id=playlist_id).get("playlist", {}).get("entry", [])
+        return [_song(s) for s in entries]
 
     def stream_url(self, song_id: str) -> str:
         """URL of the song's audio stream (as configured on the server)."""
@@ -220,10 +225,12 @@ class SubsonicClient:
         try:
             with urllib.request.urlopen(self.cover_art_url(cover_id, size), timeout=self.timeout) as r:
                 if not r.headers.get_content_type().startswith("image/"):
-                    raise SubsonicError(f"No cover art for {cover_id}")
+                    raise NoCoverArt(f"No cover art for {cover_id}")
                 return r.read()
         except urllib.error.URLError as e:
             raise SubsonicError(f"Connection failed: {e.reason}") from e
+        except http.client.HTTPException as e:
+            raise SubsonicError(f"Invalid response: {e}") from e
 
     def cover_art_url(self, cover_id: str, size: int = 128) -> str:
         if not cover_id:

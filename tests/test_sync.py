@@ -11,7 +11,8 @@ import pytest
 
 from kpod.backend import Device, DeviceSettings, Pin, make_plan, sync_device
 from kpod.backend import gpod
-from kpod.backend.sync import SyncError, is_signed, output, safe_name
+from kpod.backend.sync import SyncError, is_signed, output
+from kpod.backend.sync.usb import safe_name
 from kpod.backend.subsonic import Song
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
@@ -95,7 +96,7 @@ def test_plan(client, stick):
 
 
 def test_cancel_keeps_a_valid_manifest(client, stick, monkeypatch):
-    monkeypatch.setattr("kpod.backend.sync.CHECKPOINT", 2)
+    monkeypatch.setattr("kpod.backend.sync.engine.CHECKPOINT", 2)
     cancel = threading.Event()
 
     def progress(done, total, text):
@@ -114,6 +115,17 @@ def test_failed_download_is_reported(client, stick, server):
     result = sync_device(stick, client, DeviceSettings("original", [ALBUM2]))
     assert result.added == 2 and len(result.failed) == 1 and result.failed[0].startswith("Song 1:")
     assert sync_device(stick, client, DeviceSettings("original", [ALBUM2])).failed  # retried on the next sync
+
+
+GUID = "000A270021414D71"
+
+
+def make_classic(tmp_path, name="ipod") -> Device:
+    """A fake iPod Classic (tmp dir) with the SysInfo libgpod needs to sign its database."""
+    mount = tmp_path / name
+    (mount / "iPod_Control/Device").mkdir(parents=True)
+    (mount / "iPod_Control/Device/SysInfo").write_text(f"ModelNumStr: xB029\nFirewireGuid: 0x{GUID}\n")
+    return Device(name, "iPod", str(mount), "ipod", "1261", "000A270021414D71")
 
 
 @pytest.mark.skipif(not gpod.available(), reason="libgpod not installed")
@@ -177,7 +189,7 @@ def test_reformatted_ipod_classic_gets_a_signed_database(client, tmp_path):
     mount = tmp_path / "ipod"
     (mount / "iPod_Control/Device").mkdir(parents=True)
     (mount / "iPod_Control/Device/SysInfo").write_text("")
-    ipod = Device("u3", "IPOD", str(mount), "ipod", usb_product="1261", usb_serial="000A270021414D71")
+    ipod = Device("u3", "IPOD", str(mount), "ipod", "1261", "000A270021414D71")
     unknown = Device("u3", "IPOD", str(mount), "ipod")  # as before the fix: no USB information
     sync_device(unknown, client, DeviceSettings("mp3_320", [ALBUM2]))
     assert not is_signed(str(mount))  # what libgpod silently did
@@ -204,10 +216,8 @@ def test_unsigned_database_is_an_error(client, tmp_path):
 
 @pytest.mark.skipif(not gpod.available(), reason="libgpod not installed")
 def test_ipod_covers(client, server, tmp_path):
-    mount = tmp_path / "ipod"
-    (mount / "iPod_Control/Device").mkdir(parents=True)
-    (mount / "iPod_Control/Device/SysInfo").write_text("ModelNumStr: xB029\nFirewireGuid: 0x000A270021414D71\n")
-    ipod = Device("u5", "iPod", str(mount), "ipod", "1261", "000A270021414D71")
+    ipod = make_classic(tmp_path)
+    mount = Path(ipod.mount)
     settings = DeviceSettings("mp3_320", [ALBUM2])
 
     def artwork() -> list[bool]:
@@ -234,11 +244,74 @@ def test_ipod_covers(client, server, tmp_path):
 def test_ipod_song_without_cover(client, server, tmp_path):
     for song in server.songs["2"]:
         song["coverArt"] = "missing"  # the server answers with an error
-    mount = tmp_path / "ipod"
-    (mount / "iPod_Control/Device").mkdir(parents=True)
-    (mount / "iPod_Control/Device/SysInfo").write_text("ModelNumStr: xB029\nFirewireGuid: 0x000A270021414D71\n")
-    ipod = Device("u6", "iPod", str(mount), "ipod", "1261", "000A270021414D71")
+    ipod = make_classic(tmp_path)
+    mount = Path(ipod.mount)
     settings = DeviceSettings("mp3_320", [ALBUM2])
     assert sync_device(ipod, client, settings).added == 3
     plan = make_plan(ipod, client, settings)
     assert plan.add == [] and plan.covers == []  # not retried on every sync
+
+
+# -- fixes from the sync audit -----------------------------------------------------------
+
+
+def test_duplicate_playlist_names(client, stick, server):
+    other = Pin("playlist", "p1", "Faves", "")  # the same playlist picked twice under one name
+    plan = make_plan(stick, client, DeviceSettings("original", [PLAYLIST, other]))
+    assert list(plan.playlists) == ["Faves", "Faves (2)"]
+
+
+@pytest.mark.skipif(not gpod.available(), reason="libgpod not installed")
+def test_cancel_while_adding_covers(client, tmp_path):
+    ipod = make_classic(tmp_path)
+    settings = DeviceSettings("mp3_320", [ALBUM2])
+    sync_device(ipod, client, settings)
+    with gpod.IpodDatabase(ipod.mount) as db:
+        for track in db.tracks():
+            track.contents.has_artwork = 2
+        db.write()
+    cancel = threading.Event()
+    result = sync_device(ipod, client, settings, lambda d, t, text: text.startswith("Cover") and cancel.set(),
+                         cancel)
+    assert result.cancelled and result.covers == 0
+
+
+@pytest.mark.skipif(not gpod.available(), reason="libgpod not installed")
+def test_transient_cover_failure_is_retried(client, server, tmp_path, monkeypatch):
+    from kpod.backend.subsonic import SubsonicError
+
+    ipod = make_classic(tmp_path)
+    settings = DeviceSettings("mp3_320", [ALBUM2])
+    real = client.cover_art
+
+    def flaky(*args):
+        raise SubsonicError("Connection failed: timed out")
+
+    monkeypatch.setattr(client, "cover_art", flaky)
+    assert sync_device(ipod, client, settings).added == 3
+    assert len(make_plan(ipod, client, settings).covers) == 3  # not marked as "no cover"
+    monkeypatch.setattr(client, "cover_art", real)
+    assert sync_device(ipod, client, settings).covers == 3
+
+
+@pytest.mark.skipif(not gpod.available(), reason="libgpod not installed")
+def test_ipod_orphan_files_are_removed(client, tmp_path):
+    ipod = make_classic(tmp_path)
+    settings = DeviceSettings("mp3_320", [ALBUM2])
+    sync_device(ipod, client, settings)
+    music = Path(ipod.mount) / "iPod_Control/Music"
+    orphan = music / "F00" / "ORPH.m4a"  # copied, but the database write never happened
+    orphan.parent.mkdir(exist_ok=True)
+    orphan.write_bytes(b"x")
+    sync_device(ipod, client, settings)
+    assert not orphan.exists()
+    assert len([f for f in music.rglob("*") if f.is_file()]) == 3  # the synced songs stay
+
+
+def test_usb_never_touches_other_files(client, stick):
+    own = Path(stick.mount) / "Music" / "Mine" / "song.mp3"
+    own.parent.mkdir(parents=True)
+    own.write_bytes(b"x")
+    sync_device(stick, client, DeviceSettings("original", [ALBUM2]))
+    sync_device(stick, client, DeviceSettings("original", []))
+    assert own.exists()
