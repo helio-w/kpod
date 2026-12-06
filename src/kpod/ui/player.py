@@ -1,17 +1,22 @@
-"""Audio playback of a PlayQueue of songs, on this computer or a Cast device, exposed to QML."""
+"""Audio playback of a PlayQueue of songs, on this computer or a Cast device, exposed to QML.
+
+What plays is reported to the server (Now Playing, play counts, scrobbles: see
+backend/reporting.py), whatever the output.
+"""
 
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
-from kpod.backend import PlayQueue, Song, SubsonicClient
+from kpod.backend import PlaybackReporter, PlayQueue, Song, SubsonicClient
 
 from . import cast
 from .models import DataclassListModel
 from .outputs import LocalOutput, Output
 
 VOLUME_STEP = 0.01  # of a Cast device's volume, per click of -/+
+REPORT_TICK = 5000  # ms between two checks of the listened time (see PlaybackReporter.tick)
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +43,11 @@ class Player(QObject):
         self._local = LocalOutput(client, self)
         self._out: Output = self._local
         self._attach(self._local)
+        self._reporter = PlaybackReporter(client)
+        self.playingChanged.connect(lambda: self._reporter.state(self.playing, self._out.position))
+        self._report_timer = QTimer(self, interval=REPORT_TICK,
+                                    timeout=lambda: self._reporter.tick(self._out.position))
+        self._report_timer.start()
 
     # -- internals -----------------------------------------------------------
 
@@ -55,6 +65,7 @@ class Player(QObject):
         if song is not None:
             log.info('Playing "%s" by %s (%s/%s in the queue, on %s)', song.title, song.artist,
                      self._queue.index + 1, len(self._queue.items), self._out.name)
+        self._reporter.song(song)
         self._out.load(song, start_ms, autoplay)
         self.trackChanged.emit()
 
@@ -65,6 +76,7 @@ class Player(QObject):
         self._load(song)
 
     def _on_ended(self):
+        self._reporter.finished()
         if self._queue.has_next:
             self._load(self._queue.next())
         else:
@@ -244,7 +256,9 @@ class Player(QObject):
         self.volumeChanged.emit()
 
     def shutdown(self) -> None:
-        """Stop and release a Cast device (at exit)."""
+        """Stop and release a Cast device (at exit), tell the server playback stopped."""
+        self._report_timer.stop()
+        self._reporter.shutdown()
         self._queue.clear()
         if self._out is not self._local:
             self._out.close(wait=True)
@@ -315,6 +329,7 @@ class Player(QObject):
     @Slot(int)
     def seek(self, ms):
         ms = max(0, ms)
+        self._reporter.seek(ms)
         self._out.seek(ms)
         self.seeked.emit(ms)
 

@@ -36,6 +36,7 @@ src/kpod/
     search.py     local filtering: normalize() (case/accents/punctuation), search_key(), matches()
     pins.py       PinStore: items pinned to the sidebar, per account, JSON
     queue.py      PlayQueue: items in play order, current index, shuffle (restorable order)
+    reporting.py  PlaybackReporter: tells the server what plays (Now Playing, play counts, scrobbles)
     covers.py     CoverCache: cover art downloaded to a local file (for MPRIS)
     cast_proxy.py StreamProxy: tokenized LAN URLs relaying Navidrome (Range included), cast_stream()
     devices.py    find_devices() (mounts under /run/media/$USER), DeviceStore: per-device settings
@@ -117,6 +118,16 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   −/+ buttons, `VOLUME_STEP` 1%: a soundbar is loud at a few percent, a slider was too coarse); on
   this computer Kpod stays at full level and the system volume applies (user's choice). Discovery starts in `app.py`; teardown
   releases the device (`quit_app`, `disconnect`) and stops discovery before the engine goes.
+- Playback reporting (`PlaybackReporter`, fed by the `Player` whatever the output): with the
+  OpenSubsonic `playbackReport` extension (Navidrome 0.62+; the user runs 0.65), `reportPlayback`
+  with the state (`starting` on load, `playing`/`paused` on changes and seeks, every `HEARTBEAT` s
+  while playing, `stopped` at the end, on skip, stop, logout and exit) and **no `scrobble`**: the
+  server counts the play itself, scrobbling too would count it twice. Without it, `scrobble`:
+  `submission=false` when playing starts/resumes, `submission=true` (with `time`) once listened to
+  long enough (songs over 30 s: half, or 4 min), once per play. Listened time comes from a clock
+  while playing, not the position (seeking isn't listening). Calls run in order on one worker
+  thread; failures are only logged. `Player.shutdown()` waits a little for the last ones. Navidrome
+  lists Kpod under Settings → Players by itself (every request carries `c=kpod`).
 - `Backend` polls `find_devices()` every 3 s; sync runs on its own thread (`syncDevice`,
   `cancelSync`), and `Backend.shutdown()` cancels and joins it at exit.
 
@@ -163,6 +174,8 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
 - **Re-exports shadow modules**: `kpod.backend.sync` is a package and its entry point is named
   `sync_device`; a function named like its module would replace it as a package attribute (and
   break `monkeypatch.setattr`). Patch constants where they're used (`kpod.backend.sync.engine.CHECKPOINT`).
+- **Errors**: `SubsonicError` covers everything; `ServerError` is the server answering an error (vs a
+  network failure), `NotFound` (code 70) a missing item. Catch the narrowest that applies.
 - **`http.client.HTTPException`** (e.g. `RemoteDisconnected`) is not a `URLError`: `SubsonicClient`
   catches it too, or one bad download would abort a whole sync.
 
@@ -174,7 +187,8 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   (processes Qt events until true; use it for worker-thread results and playback).
 - `tests/fake_server.py`: `FakeSubsonic`, a threaded HTTP server with two libraries ("1": 1200
   songs, to exercise paging; "2": 3 songs), an editable playlist (`server.playlists`), liked items
-  (`server.starred`), real PNG covers and a 1 s silent WAV stream. `server.failing` makes
+  (`server.starred`), OpenSubsonic extensions (`server.extensions`, `playbackReport` by default),
+  real PNG covers and a 1 s silent WAV stream. `server.failing` makes
   endpoints answer an error; `respond()` gets repeated parameters (`songId=a&songId=b`) in `multi`. It checks token auth and records requests (`server.calls("search3")`). Extend
   `respond()` when the client uses a new endpoint.
 - `test_app.py` runs `tests/app_runner.py` in a subprocess: the real `main()` under the **Union**

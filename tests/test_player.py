@@ -115,3 +115,15 @@ def test_shuffle(player, qapp):
     player.shuffle = True
     player.playList(model, 10)  # a new queue starts with the clicked song, the rest shuffled
     assert player.currentId == "s10" and player.queueIndex == 0 and player.shuffle
+
+
+def test_playback_is_reported_to_the_server(player, songs, wait, server):
+    player.playList(songs, 1)  # 1 s songs: s1 ends by itself, then s2
+    wait(lambda: player.currentId == "s2", timeout=10)
+    player.stop()
+    player.shutdown()  # waits for the reports
+    reports = [(q["mediaId"], q["state"]) for q in server.calls("reportPlayback")]
+    assert reports[:2] == [("s1", "starting"), ("s1", "playing")]
+    assert ("s1", "stopped") in reports and ("s2", "starting") in reports
+    assert reports[-1] == ("s2", "stopped")
+    assert server.calls("scrobble") == []  # the server counts plays from the reports

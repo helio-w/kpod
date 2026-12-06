@@ -75,6 +75,7 @@ class FakeSubsonic:
         self.playlists = {"p1": {"name": "Faves", "owner": USER, "songs": ["s2-0", "s2-1", "s2-2"]}}
         self.starred: dict[str, set[str]] = {"artist": set(), "album": set(), "song": set()}
         self.failing: set[str] = set()  # endpoints that answer an error
+        self.extensions = [{"name": "playbackReport", "versions": [1]}]  # OpenSubsonic
         self.requests: list[tuple[str, dict]] = []
         self.download_delay = 0.0  # seconds, to observe parallel downloads
         self.downloading = self.max_downloading = 0
@@ -159,6 +160,10 @@ class FakeSubsonic:
                 songs = self.playlists[q["playlistId"]]["songs"]
                 drop = {int(i) for i in multi.get("songIndexToRemove", [])}
                 songs[:] = [s for i, s in enumerate(songs) if i not in drop] + multi.get("songIdToAdd", [])
+            case "getOpenSubsonicExtensions":
+                r["openSubsonicExtensions"] = self.extensions
+            case "reportPlayback" | "scrobble":
+                pass  # recorded in `requests`
             case "deletePlaylist":
                 if self.playlists.pop(q["id"], None) is None:
                     return {"status": "failed", "error": {"code": 70, "message": "Playlist not found"}}

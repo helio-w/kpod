@@ -30,7 +30,11 @@ class SubsonicError(Exception):
     pass
 
 
-class NotFound(SubsonicError):
+class ServerError(SubsonicError):
+    """The server answered with an error (not a network or protocol failure)."""
+
+
+class NotFound(ServerError):
     """The requested item doesn't exist (Subsonic error 70), e.g. a deleted playlist."""
 
 
@@ -165,7 +169,7 @@ class SubsonicClient:
         resp = data.get("subsonic-response", {})
         if resp.get("status") != "ok":
             error = resp.get("error", {})
-            raise (NotFound if error.get("code") == 70 else SubsonicError)(
+            raise (NotFound if error.get("code") == 70 else ServerError)(
                 error.get("message", "Unknown server error"))
         return resp
 
@@ -259,6 +263,26 @@ class SubsonicClient:
 
     def delete_playlist(self, playlist_id: str) -> None:
         self._get("deletePlaylist", id=playlist_id)
+
+    # -- playback reporting (see reporting.py) -----------------------------------------
+
+    def supports(self, extension: str, version: int = 1) -> bool:
+        """Whether the server has this OpenSubsonic extension (False on a plain Subsonic server)."""
+        try:
+            found = self._get("getOpenSubsonicExtensions").get("openSubsonicExtensions", [])
+        except ServerError:  # unknown endpoint; a network failure raises: ask again next time
+            return False
+        return any(e.get("name") == extension and version in e.get("versions", []) for e in found)
+
+    def report_playback(self, song_id: str, position_ms: int, state: str) -> None:
+        """OpenSubsonic playbackReport: `state` is starting, playing, paused or stopped. The server
+        shows it in Now Playing and counts the play itself."""
+        self._get("reportPlayback", mediaId=song_id, mediaType="song", positionMs=position_ms, state=state)
+
+    def scrobble(self, song_id: str, submission: bool, time_ms: int | None = None) -> None:
+        """Classic reporting: "now playing" (submission=False), or a play listened to (counted,
+        forwarded to Last.fm/ListenBrainz), started at `time_ms` (ms since the epoch)."""
+        self._get("scrobble", id=song_id, submission=str(submission).lower(), time=time_ms)
 
     # -- liked ("starred") items -------------------------------------------------
 

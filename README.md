@@ -3,7 +3,8 @@
 A Kirigami app to browse a [Navidrome](https://www.navidrome.org/) server:
 artists, albums, songs and playlists, with multi-library support. Plays them (here or on a
 Google Cast device), likes songs, albums and artists, edits and deletes your playlists, and syncs
-them to USB drives and iPods. What you do (likes, playlist edits, playback, syncs...) is logged
+them to USB drives and iPods. Navidrome shows what Kpod plays in its Now Playing and counts the
+plays (and scrobbles them to Last.fm/ListenBrainz if set up there). What you do (likes, playlist edits, playback, syncs...) is logged
 on stdout; `KPOD_DEBUG=1` adds debug output.
 
 - `src/kpod/backend/` — GUI-agnostic Subsonic API client (stdlib + `keyring`)

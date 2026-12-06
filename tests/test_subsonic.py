@@ -110,6 +110,20 @@ def test_delete_playlist(client, server):
         client.delete_playlist("p1")
 
 
+def test_playback_reporting_calls(client, server):
+    assert client.supports("playbackReport") and not client.supports("transcodeOffset")
+    server.extensions = []
+    assert not client.supports("playbackReport")
+    server.failing.add("getOpenSubsonicExtensions")  # a plain Subsonic server
+    assert not client.supports("playbackReport")
+    client.report_playback("s2-1", 1500, "playing")
+    q = server.calls("reportPlayback")[0]
+    assert (q["mediaId"], q["mediaType"], q["positionMs"], q["state"]) == ("s2-1", "song", "1500", "playing")
+    client.scrobble("s2-1", submission=False)
+    client.scrobble("s2-1", submission=True, time_ms=123)
+    assert [(q["submission"], q.get("time")) for q in server.calls("scrobble")] == [("false", None), ("true", "123")]
+
+
 def test_star_and_unstar(client, server):
     assert client.starred() == Starred([], [], [])
     client.star("song", "s2-1")
