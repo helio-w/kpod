@@ -98,9 +98,20 @@ def run(self):
         if expr.hasError():
             print(f"STEP FAILED {code}: {expr.error().toString()}", file=sys.stderr)
 
-    for i, code in enumerate(STEPS):
-        QTimer.singleShot(1500 + 400 * i, lambda c=code: step(c))
-    # Close once the sync is done (or after 20 s).
+    def evaluate(code):
+        return QQmlExpression(context, window, code).evaluate()[0]
+
+    # Steps start once the library is loaded (fixed delays failed on a busy machine), then run
+    # 400 ms apart; the window closes once the sync is done (or after 20 s).
+    def start(tries=[0]):
+        tries[0] += 1
+        if not evaluate("backend.configured && !backend.busy") and tries[0] < 150:
+            QTimer.singleShot(100, start)
+            return
+        for i, code in enumerate(STEPS):
+            QTimer.singleShot(400 * (i + 1), lambda c=code: step(c))
+        QTimer.singleShot(400 * len(STEPS) + 900, close_when_done)
+
     def close_when_done(tries=[0]):
         tries[0] += 1
         if backend_syncing() and tries[0] < 100:
@@ -109,10 +120,9 @@ def run(self):
             window.close()
 
     def backend_syncing():
-        expr = QQmlExpression(context, window, "backend.syncing")
-        return expr.evaluate()[0]
+        return evaluate("backend.syncing")
 
-    QTimer.singleShot(1500 + 400 * len(STEPS) + 500, close_when_done)
+    QTimer.singleShot(500, start)
     return exec_()
 
 
