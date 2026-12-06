@@ -47,6 +47,18 @@ Controls.ToolBar {
         }
 
         Controls.ToolButton {
+            readonly property bool liked: backend.likedKeys[`song:${bar.player.currentId}`] ?? false
+            icon.name: liked ? "rating" : "rating-unrated"
+            text: liked ? qsTr("Unlike") : qsTr("Like")
+            enabled: bar.player.hasTrack
+            display: Controls.AbstractButton.IconOnly
+            onClicked: backend.toggleLike("song", bar.player.currentId)
+            Controls.ToolTip.text: text
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+
+        Controls.ToolButton {
             icon.name: "media-skip-backward"
             text: qsTr("Previous")
             enabled: bar.player.hasTrack

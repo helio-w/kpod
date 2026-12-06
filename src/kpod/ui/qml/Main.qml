@@ -71,10 +71,20 @@ Kirigami.ApplicationWindow {
                  playlist: "view-media-playlist" }[kind] ?? "window-pin"
     }
 
-    function openSongMenu(model, row, parentItem, x, y) {
+    // `playlistId`: the playlist the songs are listed from, if any (offers to remove them).
+    function openSongMenu(model, row, parentItem, x, y, playlistId) {
         songMenu.model = model
         songMenu.row = row
+        songMenu.songId = model.itemId(row)
+        songMenu.playlistId = backend.ownPlaylistIds.includes(playlistId) ? playlistId : ""
         songMenu.popup(parentItem, x, y)
+    }
+
+    // Asks for a name, then creates a playlist holding a song, album, artist or playlist.
+    function newPlaylist(kind, id) {
+        newPlaylistDialog.kind = kind
+        newPlaylistDialog.itemId = id
+        newPlaylistDialog.open()
     }
 
     function openPinMenu(kind, id, name, cover, parentItem, x, y) {
@@ -246,15 +256,9 @@ Kirigami.ApplicationWindow {
             spacing: 0
             Layout.fillWidth: true
 
-            Repeater {
-                model: [
-                    { text: qsTr("Artists"), icon: "view-media-artist", page: artistsPage },
-                    { text: qsTr("Albums"), icon: "view-media-album-cover", page: albumsPage },
-                    { text: qsTr("Songs"), icon: "view-media-track", page: songsPage },
-                    { text: qsTr("Playlists"), icon: "view-media-playlist", page: playlistsPage },
-                ]
-
-                delegate: ListItem {
+            Component {
+                id: sectionItem
+                ListItem {
                     required property var modelData
 
                     Layout.fillWidth: true
@@ -267,6 +271,35 @@ Kirigami.ApplicationWindow {
                             root.globalDrawer.close()
                     }
                 }
+            }
+
+            Repeater {
+                model: [
+                    { text: qsTr("Artists"), icon: "view-media-artist", page: artistsPage },
+                    { text: qsTr("Albums"), icon: "view-media-album-cover", page: albumsPage },
+                    { text: qsTr("Songs"), icon: "view-media-track", page: songsPage },
+                    { text: qsTr("Playlists"), icon: "view-media-playlist", page: playlistsPage },
+                ]
+                delegate: sectionItem
+            }
+
+            Kirigami.Heading {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                Layout.leftMargin: Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing
+                Layout.bottomMargin: Kirigami.Units.smallSpacing
+                level: 5
+                text: qsTr("Liked")
+                opacity: 0.7
+            }
+
+            Repeater {
+                model: [
+                    { text: qsTr("Songs"), icon: "view-media-track", page: likedSongsPage },
+                    { text: qsTr("Albums"), icon: "view-media-album-cover", page: likedAlbumsPage },
+                    { text: qsTr("Artists"), icon: "view-media-artist", page: likedArtistsPage },
+                ]
+                delegate: sectionItem
             }
 
             Kirigami.Heading {
@@ -349,6 +382,18 @@ Kirigami.ApplicationWindow {
     Component { id: albumsPage; AlbumsPage { title: qsTr("Albums"); model: backend.albums } }
     Component { id: songsPage; SongsPage { title: qsTr("Songs"); model: backend.songs } }
     Component { id: playlistsPage; PlaylistsPage {} }
+    Component {
+        id: likedSongsPage
+        SongsPage { title: qsTr("Liked Songs"); model: backend.likedSongs; emptyText: qsTr("No liked songs") }
+    }
+    Component {
+        id: likedAlbumsPage
+        AlbumsPage { title: qsTr("Liked Albums"); model: backend.likedAlbums; emptyText: qsTr("No liked albums") }
+    }
+    Component {
+        id: likedArtistsPage
+        ArtistsPage { title: qsTr("Liked Artists"); model: backend.likedArtists; emptyText: qsTr("No liked artists") }
+    }
     Component { id: detailAlbumsPage; AlbumsPage { model: backend.detailAlbums } }
     Component { id: detailSongsPage; SongsPage { model: backend.detailSongs } }
     Component { id: devicePage; DevicePage {} }
@@ -356,18 +401,81 @@ Kirigami.ApplicationWindow {
     // Context menu of songs (see SongsPage).
     Controls.Menu {
         id: songMenu
-        property QtObject model
+        property QtObject model  // a FilterModel
         property int row
+        property string songId
+        property string playlistId  // the (editable) playlist the song is listed from, if any
+        readonly property bool liked: backend.likedKeys[`song:${songId}`] ?? false
 
         Controls.MenuItem {
             text: qsTr("Play")
             icon.name: "media-playback-start"
             onTriggered: backend.player.playOne(songMenu.model, songMenu.row)
         }
+
+        Controls.MenuItem {
+            text: songMenu.liked ? qsTr("Unlike") : qsTr("Like")
+            icon.name: songMenu.liked ? "rating" : "rating-unrated"
+            onTriggered: backend.toggleLike("song", songMenu.songId)
+        }
+
+        AddToPlaylistMenu {
+            kind: "song"
+            itemId: songMenu.songId
+        }
+
+        Controls.MenuItem {
+            visible: songMenu.playlistId !== ""
+            height: visible ? implicitHeight : 0  // a hidden item still takes its height in a Menu
+            text: qsTr("Remove from Playlist")
+            icon.name: "list-remove"
+            // The source row is the song's position in the playlist (the list may be filtered).
+            onTriggered: backend.removeFromPlaylist(songMenu.playlistId, songMenu.model.sourceRow(songMenu.row),
+                                                    songMenu.songId)
+        }
+    }
+
+    Kirigami.PromptDialog {
+        id: newPlaylistDialog
+        property string kind
+        property string itemId
+
+        title: qsTr("New Playlist")
+        preferredWidth: Kirigami.Units.gridUnit * 20
+        standardButtons: Kirigami.Dialog.NoButton
+        onOpened: {
+            playlistName.text = ""
+            playlistName.forceActiveFocus()
+        }
+        function create() {
+            if (playlistName.text.trim() === "")
+                return
+            backend.addToNewPlaylist(playlistName.text, kind, itemId)
+            close()
+        }
+        customFooterActions: [
+            Kirigami.Action {
+                text: qsTr("Create")
+                icon.name: "document-new"
+                enabled: playlistName.text.trim() !== ""
+                onTriggered: newPlaylistDialog.create()
+            },
+            Kirigami.Action {
+                text: qsTr("Cancel")
+                icon.name: "dialog-cancel"
+                onTriggered: newPlaylistDialog.close()
+            }
+        ]
+
+        Controls.TextField {
+            id: playlistName
+            placeholderText: qsTr("Playlist name")
+            onAccepted: newPlaylistDialog.create()
+        }
     }
 
     // Shared context menu of artists, albums and playlists (see ListItem.openPinMenu):
-    // play, pin to the sidebar, pick for a plugged device.
+    // play, like (not playlists), add to a playlist, pin to the sidebar, pick for a plugged device.
     Controls.Menu {
         id: pinMenu
         property string kind
@@ -376,11 +484,25 @@ Kirigami.ApplicationWindow {
         property string cover
         readonly property string key: `${kind}:${itemId}`
         readonly property bool pinned: backend.pinnedKeys.includes(key)
+        readonly property bool liked: backend.likedKeys[key] ?? false
 
         Controls.MenuItem {
             text: qsTr("Play")
             icon.name: "media-playback-start"
             onTriggered: backend.playItem(pinMenu.kind, pinMenu.itemId)
+        }
+
+        Controls.MenuItem {
+            visible: pinMenu.kind !== "playlist"  // the Subsonic API can't star playlists
+            height: visible ? implicitHeight : 0  // a hidden item still takes its height in a Menu
+            text: pinMenu.liked ? qsTr("Unlike") : qsTr("Like")
+            icon.name: pinMenu.liked ? "rating" : "rating-unrated"
+            onTriggered: backend.toggleLike(pinMenu.kind, pinMenu.itemId)
+        }
+
+        AddToPlaylistMenu {
+            kind: pinMenu.kind
+            itemId: pinMenu.itemId
         }
 
         Controls.MenuItem {
@@ -400,7 +522,7 @@ Kirigami.ApplicationWindow {
                 onTriggered: backend.toggleSyncItem(itemId, pinMenu.kind, pinMenu.itemId, pinMenu.name,
                                                     pinMenu.cover)
             }
-            onObjectAdded: (index, object) => pinMenu.insertItem(index + 2, object)  // after Play, Pin
+            onObjectAdded: (index, object) => pinMenu.insertItem(index + 4, object)  // after Play, Like, Add, Pin
             onObjectRemoved: (index, object) => pinMenu.removeItem(object)
         }
     }
@@ -414,6 +536,7 @@ Kirigami.ApplicationWindow {
         target: backend
         function onConfiguredChanged() { root.showSection(backend.configured ? artistsPage : loginPage) }
         function onErrorOccurred(message) { root.showPassiveNotification(message, "long") }
+        function onNotification(message) { root.showPassiveNotification(message) }
         function onSyncFinished(message) { root.showPassiveNotification(message, "long") }
         function onLibraryIdChanged() {
             // A pinned item is library-independent: keep it open.

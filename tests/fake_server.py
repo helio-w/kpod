@@ -71,6 +71,10 @@ class FakeSubsonic:
             ]
             for lib in self.libraries
         }
+        # Editable state: playlists ({id: {name, owner, songs: [ids]}}) and liked items.
+        self.playlists = {"p1": {"name": "Faves", "owner": USER, "songs": ["s2-0", "s2-1", "s2-2"]}}
+        self.starred: dict[str, set[str]] = {"artist": set(), "album": set(), "song": set()}
+        self.failing: set[str] = set()  # endpoints that answer an error
         self.requests: list[tuple[str, dict]] = []
         self.download_delay = 0.0  # seconds, to observe parallel downloads
         self.downloading = self.max_downloading = 0
@@ -100,7 +104,23 @@ class FakeSubsonic:
         return {"id": f"al{lib}", "name": f"Album {lib}", "artist": f"Artist {lib}", "year": 2020,
                 "songCount": len(self.songs[lib]), "coverArt": f"al{lib}"}
 
-    def respond(self, endpoint: str, q: dict) -> dict:
+    def _artist(self, lib: str) -> dict:
+        return {"id": f"ar{lib}", "name": f"Artist {lib}", "albumCount": 1}
+
+    def song(self, song_id: str) -> dict | None:
+        return next((s for songs in self.songs.values() for s in songs if s["id"] == song_id), None)
+
+    def _playlist(self, playlist_id: str) -> dict:
+        p = self.playlists[playlist_id]
+        songs = [self.song(i) for i in p["songs"]]
+        return {"id": playlist_id, "name": p["name"], "owner": p["owner"], "songCount": len(songs),
+                "duration": sum(s["duration"] for s in songs), "entry": songs}
+
+    def respond(self, endpoint: str, q: dict, multi: dict | None = None) -> dict:
+        """`q`: first value of each parameter; `multi`: all values (repeated parameters)."""
+        multi = multi or {k: [v] for k, v in q.items()}
+        if endpoint in self.failing:
+            return {"status": "failed", "error": {"code": 0, "message": f"{endpoint} failed"}}
         libs = [q["musicFolderId"]] if q.get("musicFolderId") else list(self.libraries)
         r: dict = {}
         match endpoint:
@@ -110,8 +130,7 @@ class FakeSubsonic:
                 r["musicFolders"] = {"musicFolder": [{"id": int(k), "name": v}
                                                      for k, v in self.libraries.items()]}
             case "getArtists":
-                r["artists"] = {"index": [{"name": "A", "artist": [
-                    {"id": f"ar{lib}", "name": f"Artist {lib}", "albumCount": 1} for lib in libs]}]}
+                r["artists"] = {"index": [{"name": "A", "artist": [self._artist(lib) for lib in libs]}]}
             case "getArtist":
                 r["artist"] = {"album": [self._album(q["id"].removeprefix("ar"))]}
             case "getAlbumList2":
@@ -125,10 +144,31 @@ class FakeSubsonic:
                 off, size = int(q["songOffset"]), int(q["songCount"])
                 r["searchResult3"] = {"song": songs[off:off + size]}
             case "getPlaylists":
-                r["playlists"] = {"playlist": [{"id": "p1", "name": "Faves", "owner": USER,
-                                                "songCount": 3, "duration": 600}]}
+                r["playlists"] = {"playlist": [{k: v for k, v in self._playlist(i).items() if k != "entry"}
+                                               for i in self.playlists]}
             case "getPlaylist":
-                r["playlist"] = {"entry": self.songs["2"]}
+                if q["id"] not in self.playlists:
+                    return {"status": "failed", "error": {"code": 70, "message": "Playlist not found"}}
+                r["playlist"] = self._playlist(q["id"])
+            case "createPlaylist":
+                playlist_id = f"p{len(self.playlists) + 1}"
+                self.playlists[playlist_id] = {"name": q["name"], "owner": USER,
+                                               "songs": multi.get("songId", [])}
+                r["playlist"] = self._playlist(playlist_id)
+            case "updatePlaylist":
+                songs = self.playlists[q["playlistId"]]["songs"]
+                drop = {int(i) for i in multi.get("songIndexToRemove", [])}
+                songs[:] = [s for i, s in enumerate(songs) if i not in drop] + multi.get("songIdToAdd", [])
+            case "star" | "unstar":
+                for kind, param in (("song", "id"), ("album", "albumId"), ("artist", "artistId")):
+                    for item_id in multi.get(param, []):
+                        (self.starred[kind].add if endpoint == "star" else self.starred[kind].discard)(item_id)
+            case "getStarred2":
+                r["starred2"] = {
+                    "artist": [self._artist(lib) for lib in libs if f"ar{lib}" in self.starred["artist"]],
+                    "album": [self._album(lib) for lib in libs if f"al{lib}" in self.starred["album"]],
+                    "song": [s for lib in libs for s in self.songs[lib] if s["id"] in self.starred["song"]],
+                }
             case _:
                 return {"status": "failed", "error": {"code": 0, "message": f"Unknown {endpoint}"}}
         return {"status": "ok", "version": "1.16.1", **r}
@@ -139,7 +179,8 @@ class FakeSubsonic:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 url = urlparse(self.path)
-                q = {k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
+                multi = parse_qs(url.query, keep_blank_values=True)
+                q = {k: v[0] for k, v in multi.items()}
                 endpoint = url.path.rsplit("/", 1)[-1]
                 fake.requests.append((endpoint, q))
                 token = hashlib.md5((PASSWORD + q.get("s", "")).encode()).hexdigest()
@@ -151,8 +192,7 @@ class FakeSubsonic:
                 if endpoint == "stream":
                     return self._ranged(fake.wav, "audio/wav")
                 if endpoint == "download":
-                    song = next((s for songs in fake.songs.values() for s in songs if s["id"] == q["id"]),
-                                None)
+                    song = fake.song(q["id"])
                     if song is None:
                         return self._json({"status": "failed", "error": {"code": 70, "message": "Not found"}})
                     with fake._lock:
@@ -164,7 +204,7 @@ class FakeSubsonic:
                     finally:
                         with fake._lock:
                             fake.downloading -= 1
-                return self._json(fake.respond(endpoint, q))
+                return self._json(fake.respond(endpoint, q, multi))
 
             def do_HEAD(self):
                 self._head_only = True

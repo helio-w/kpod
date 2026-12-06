@@ -12,6 +12,8 @@ Controls.ItemDelegate {
 
     property string subtitle
     readonly property bool selected: highlighted || down
+    // Shows a star after the title (liked artists, albums).
+    property bool liked: false
 
     // Set pinKind ("artist", "album", "playlist") to offer pinning on
     // right-click / long-press.
@@ -50,10 +52,18 @@ Controls.ItemDelegate {
     topPadding: Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing
     bottomPadding: Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing
 
-    contentItem: KD.IconTitleSubtitle {
-        title: item.text
-        subtitle: item.subtitle
-        icon: icon.fromControlsIcon(item.icon)
-        selected: item.selected
+    contentItem: RowLayout {
+        spacing: Kirigami.Units.largeSpacing
+        KD.IconTitleSubtitle {
+            Layout.fillWidth: true
+            title: item.text
+            subtitle: item.subtitle
+            icon: icon.fromControlsIcon(item.icon)
+            selected: item.selected
+        }
+        LikedIcon {
+            visible: item.liked
+            selected: item.selected
+        }
     }
 }

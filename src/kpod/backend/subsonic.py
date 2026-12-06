@@ -20,6 +20,10 @@ from pathlib import Path
 
 API_VERSION = "1.16.1"
 CLIENT_NAME = "kpod"
+# Song ids per updatePlaylist/createPlaylist request: they all go in the URL.
+PLAYLIST_BATCH = 100
+# star/unstar parameter of each kind of item.
+_STAR_PARAMS = {"song": "id", "album": "albumId", "artist": "artistId"}
 
 
 class SubsonicError(Exception):
@@ -78,6 +82,24 @@ class Playlist:
     cover_art: str
 
 
+@dataclass(frozen=True)
+class Starred:
+    """Liked ("starred") items."""
+    artists: list[Artist]
+    albums: list[Album]
+    songs: list[Song]
+
+
+def _artist(d: dict) -> Artist:
+    return Artist(id=str(d["id"]), name=d.get("name", ""), album_count=d.get("albumCount", 0))
+
+
+def _playlist(d: dict) -> Playlist:
+    return Playlist(id=str(d["id"]), name=d.get("name", ""), owner=d.get("owner", ""),
+                    song_count=d.get("songCount", 0), duration=d.get("duration", 0),
+                    cover_art=d.get("coverArt", ""))
+
+
 def _album(d: dict) -> Album:
     return Album(
         id=str(d["id"]),
@@ -124,7 +146,8 @@ class SubsonicClient:
 
     def _url(self, endpoint: str, params: dict, salt: str | None = None) -> str:
         params = {k: v for k, v in params.items() if v is not None}
-        query = urllib.parse.urlencode({**self._auth(salt), **params})
+        # doseq: a list value is a repeated parameter (songId=a&songId=b).
+        query = urllib.parse.urlencode({**self._auth(salt), **params}, doseq=True)
         return f"{self.url}/rest/{endpoint}?{query}"
 
     def _get(self, endpoint: str, **params) -> dict:
@@ -151,10 +174,7 @@ class SubsonicClient:
 
     def artists(self, library_id: str | None = None) -> list[Artist]:
         indexes = self._get("getArtists", musicFolderId=library_id).get("artists", {}).get("index", [])
-        return [
-            Artist(id=str(a["id"]), name=a.get("name", ""), album_count=a.get("albumCount", 0))
-            for idx in indexes for a in idx.get("artist", [])
-        ]
+        return [_artist(a) for idx in indexes for a in idx.get("artist", [])]
 
     def artist_albums(self, artist_id: str) -> list[Album]:
         albums = self._get("getArtist", id=artist_id).get("artist", {}).get("album", [])
@@ -191,16 +211,57 @@ class SubsonicClient:
 
     def playlists(self) -> list[Playlist]:
         items = self._get("getPlaylists").get("playlists", {}).get("playlist", [])
-        return [
-            Playlist(id=str(p["id"]), name=p.get("name", ""), owner=p.get("owner", ""),
-                     song_count=p.get("songCount", 0), duration=p.get("duration", 0),
-                     cover_art=p.get("coverArt", ""))
-            for p in items
-        ]
+        return [_playlist(p) for p in items]
 
     def playlist_songs(self, playlist_id: str) -> list[Song]:
         entries = self._get("getPlaylist", id=playlist_id).get("playlist", {}).get("entry", [])
         return [_song(s) for s in entries]
+
+    def create_playlist(self, name: str, song_ids: list[str]) -> str:
+        """Create a playlist holding `song_ids`; returns its id."""
+        playlist = self._get("createPlaylist", name=name, songId=song_ids[:PLAYLIST_BATCH]).get("playlist")
+        if not playlist:  # answered since API 1.14 (Navidrome does)
+            raise SubsonicError("The server did not return the new playlist")
+        playlist_id = str(playlist["id"])
+        self._add(playlist_id, song_ids[PLAYLIST_BATCH:])
+        return playlist_id
+
+    def add_to_playlist(self, playlist_id: str, song_ids: list[str]) -> int:
+        """Append the songs not already in the playlist (in order, once); returns how many."""
+        present = {s.id for s in self.playlist_songs(playlist_id)}
+        new = [i for i in dict.fromkeys(song_ids) if i not in present]
+        self._add(playlist_id, new)
+        return len(new)
+
+    def _add(self, playlist_id: str, song_ids: list[str]) -> None:
+        for start in range(0, len(song_ids), PLAYLIST_BATCH):
+            self._get("updatePlaylist", playlistId=playlist_id,
+                      songIdToAdd=song_ids[start:start + PLAYLIST_BATCH])
+
+    def remove_from_playlist(self, playlist_id: str, index: int, song_id: str) -> None:
+        """Remove the entry at `index`, which should be `song_id`.
+
+        The server removes by position: if the playlist changed since it was shown, the song's
+        first occurrence is removed instead of whatever is now at `index`.
+        """
+        ids = [s.id for s in self.playlist_songs(playlist_id)]
+        if not (0 <= index < len(ids) and ids[index] == song_id):
+            if song_id not in ids:
+                raise SubsonicError("The song is no longer in this playlist")
+            index = ids.index(song_id)
+        self._get("updatePlaylist", playlistId=playlist_id, songIndexToRemove=index)
+
+    # -- liked ("starred") items -------------------------------------------------
+
+    def starred(self, library_id: str | None = None) -> Starred:
+        found = self._get("getStarred2", musicFolderId=library_id).get("starred2", {})
+        return Starred(artists=[_artist(a) for a in found.get("artist", [])],
+                       albums=[_album(a) for a in found.get("album", [])],
+                       songs=[_song(s) for s in found.get("song", [])])
+
+    def star(self, kind: str, item_id: str, on: bool = True) -> None:
+        """Like (or unlike, with on=False) a song, album or artist."""
+        self._get("star" if on else "unstar", **{_STAR_PARAMS[kind]: item_id})
 
     def stream_url(self, song_id: str, fmt: str | None = None, max_bit_rate: int | None = None) -> str:
         """URL of the song's audio stream: as configured on the server by default; `fmt="raw"` for

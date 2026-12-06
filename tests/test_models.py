@@ -56,3 +56,11 @@ def test_filter_follows_source_changes(model):
     assert f.rowCount() == 0
     model.append_items([Artist("4", "Bonobo", 7)])
     assert [a.id for a in f.items()] == ["4"]
+
+
+def test_filter_rows_map_to_source(model):
+    f = FilterModel()
+    f.setSourceModel(model)
+    f.filterText = "torske"
+    assert (f.sourceRow(0), f.itemId(0)) == (2, "3")
+    assert (f.sourceRow(5), f.itemId(5)) == (-1, "")

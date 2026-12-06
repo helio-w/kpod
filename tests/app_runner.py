@@ -65,6 +65,19 @@ STEPS = [
     "backend.planSync('test-device')",  # opens the confirmation dialog
     "pageStack.items[0].children.find(c => c.title === 'Sync Test Stick?')?.close()",
     "backend.syncDevice('test-device')",
+    "backend.toggleLike('song', 's1-1')",
+    "backend.toggleLike('album', 'al2')",
+    "root.showSection(likedSongsPage)",
+    "root.openSongMenu(pageStack.items[0].filterModel, 0, pageStack.items[0], 10, 10, '')",
+    "songMenu.close()",
+    "root.showSection(likedAlbumsPage)",
+    "root.showSection(likedArtistsPage)",
+    "root.newPlaylist('album', 'al2')",
+    "newPlaylistDialog.close()",
+    "backend.addToPlaylist('p1', 'song', 's1-1')",
+    "root.openPin('playlist', 'p1', 'Faves', '')",
+    "root.openSongMenu(pageStack.items[0].filterModel, 0, pageStack.items[0], 10, 10, 'p1')",
+    "songMenu.close()",
     "root.showSection(artistsPage)",
 ]
 exec_ = QApplication.exec

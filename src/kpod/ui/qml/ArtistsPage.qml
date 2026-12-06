@@ -20,6 +20,7 @@ ListPage {
         pinKind: "artist"
         pinId: itemId
         pinName: name
+        liked: backend.likedKeys[`artist:${itemId}`] ?? false
         text: name
         subtitle: qsTr("%n album(s)", "", album_count)
         icon.name: "view-media-artist"

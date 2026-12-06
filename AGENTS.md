@@ -2,8 +2,8 @@
 
 Guidance for AI coding agents working on **Kpod**, a small KDE/Kirigami desktop app (Python +
 PySide6 + QML) that browses and plays the music of a Navidrome server (Subsonic API): artists,
-albums, songs and playlists, with multi-library support, and syncs them to removable devices
-(USB drives and stock-firmware iPods).
+albums, songs and playlists, with multi-library support, likes ("stars") songs, albums and artists,
+edits the user's playlists, and syncs them to removable devices (USB drives and stock-firmware iPods).
 
 ## Environment & commands
 
@@ -31,7 +31,7 @@ uv run kpod              # launch the GUI (or: uv run python -m kpod)
 ```
 src/kpod/
   backend/        Qt-FREE core (stdlib + keyring), usable without PySide6
-    subsonic.py   SubsonicClient (blocking urllib, token auth) + Library/Artist/Album/Song/Playlist
+    subsonic.py   SubsonicClient (blocking urllib, token auth) + Library/Artist/Album/Song/Playlist/Starred
     config.py     server URL/username in config.json, password in the keyring (KWallet)
     search.py     local filtering: normalize() (case/accents/punctuation), search_key(), matches()
     pins.py       PinStore: items pinned to the sidebar, per account, JSON
@@ -57,7 +57,8 @@ src/kpod/
     mpris.py      MPRIS2 D-Bus service (dbus-python on the GLib main loop Qt also runs on)
     qml/          Main.qml (window, sidebar, navigation), ListPage.qml (filterable list base),
                   ListItem.qml (shared row style), *Page.qml, DevicePage.qml, PlayerBar.qml,
-                  QueuePopup.qml (the queue, opened from the player bar), ...
+                  QueuePopup.qml (the queue, opened from the player bar), AddToPlaylistMenu.qml
+                  (submenu of the song and pin menus), LikedIcon.qml, ...
 data/org.kde.kpod.desktop   desktop entry (not installed by anything)
 tests/            pytest: one file per module, plus test_app.py (whole app in a subprocess)
 ```
@@ -70,6 +71,20 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   library into memory; filtering is local (`FilterModel`), no server search. Navidrome accepts an
   empty `search3` query, which is how all songs are listed.
 - Multi-library: `musicFolderId` is passed to list calls when a library is selected (`""` = all).
+- Liked items are Subsonic "starred" ones (`getStarred2`, `star`/`unstar` with `id`, `albumId` or
+  `artistId`; playlists can't be starred). The backend keeps `likedKeys` (`{"kind:id": true}`, a map
+  so each row's check is cheap) and the `liked*` models, shown under "Liked" in the sidebar.
+  `toggleLike` flips the key at once (undone if the server refuses) and reloads the lists only once
+  no like request is in flight: an earlier reload could land last and miss a later change. Icons:
+  `rating` / `rating-unrated` (Breeze has no filled heart; Elisa uses these for favourites).
+- Playlist edits (`addToPlaylist`, `addToNewPlaylist`, `removeFromPlaylist`) are offered on the
+  user's own playlists only (`ownPlaylists`: `owner` = username; others' are read-only on the
+  server). Adding skips songs already there; ids go in the URL, so requests are batched
+  (`PLAYLIST_BATCH`). Removal is **by position** (`songIndexToRemove`): the song menu passes the
+  source row (`FilterModel.sourceRow`, the list may be filtered) and the song id, and
+  `remove_from_playlist` re-reads the playlist to check it (falls back to the song's first
+  occurrence if the playlist changed elsewhere). After an edit, the playlists and the shown
+  playlist (`_detail_playlist_id`) are reloaded.
 - Runtime files (honour XDG env vars): `$XDG_CONFIG_HOME/kpod/config.json` (url, username),
   `$XDG_CONFIG_HOME/kpod/pins.json` (`{"user@url": [pins]}`), `$XDG_CACHE_HOME/kpod/covers/`.
   Password: keyring service `kpod`, key `username@url` (KWallet through Secret Service).
@@ -120,8 +135,10 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
 - **QML**: the model role `id` is exposed as `itemId` (`id` is reserved). Don't bind a delegate
   property to a same-named property of the item it's set on (e.g. `title: title` inside
   `TitleSubtitle`): use the delegate's id. Open menus with an explicit position
-  (`popup(item, x, y)`): the cursor position is unreliable on Wayland. `SearchField.delaySearch`
-  waits ~2 s; leave it off.
+  (`popup(item, x, y)`): the cursor position is unreliable on Wayland. A hidden `MenuItem` still
+  takes its height in a `Menu`: add `height: visible ? implicitHeight : 0`. The pin menu's device
+  items are inserted at a fixed index (after Play, Like, Add to Playlist, Pin): keep it in line.
+  `SearchField.delaySearch` waits ~2 s; leave it off.
 - **Credentials in URLs**: Subsonic URLs carry the auth token. Never hand them to other processes
   (MPRIS uses `CoverCache` files; a Cast device gets `StreamProxy` URLs). Cover URLs use a fixed per-session salt so identical covers share
   a URL and hit Qt's image cache; API calls use a fresh salt.
@@ -148,8 +165,9 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   Fixtures: `server` (fake Navidrome), `client`, `qapp` (session `QApplication`), `wait(predicate)`
   (processes Qt events until true; use it for worker-thread results and playback).
 - `tests/fake_server.py`: `FakeSubsonic`, a threaded HTTP server with two libraries ("1": 1200
-  songs, to exercise paging; "2": 3 songs), a playlist, real PNG covers and a 1 s silent WAV
-  stream. It checks token auth and records requests (`server.calls("search3")`). Extend
+  songs, to exercise paging; "2": 3 songs), an editable playlist (`server.playlists`), liked items
+  (`server.starred`), real PNG covers and a 1 s silent WAV stream. `server.failing` makes
+  endpoints answer an error; `respond()` gets repeated parameters (`songId=a&songId=b`) in `multi`. It checks token auth and records requests (`server.calls("search3")`). Extend
   `respond()` when the client uses a new endpoint.
 - `test_app.py` runs `tests/app_runner.py` in a subprocess: the real `main()` under the **Union**
   style, a few navigation/playback steps as QML expressions, then a window close. It fails on a

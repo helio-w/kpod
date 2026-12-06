@@ -13,6 +13,7 @@ from .subsonic import (
     Library,
     Playlist,
     Song,
+    Starred,
     SubsonicClient,
     SubsonicError,
 )
@@ -20,7 +21,7 @@ from .subsonic import (
 __all__ = [
     "FORMATS", "MAX_PARALLEL", "Album", "Artist", "Config", "ConfigError", "CoverCache", "Device",
     "DeviceSettings", "DeviceStore", "Library", "Pin", "PinStore", "Plan", "PlayQueue", "Playlist",
-    "Result", "Song",
+    "Result", "Song", "Starred",
     "SubsonicClient", "SubsonicError", "SyncError", "clear_config", "expand", "find_devices",
     "formats_for",
     "load_config", "make_plan", "matches", "query_terms", "save_config", "search_key", "sync_device",

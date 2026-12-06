@@ -49,5 +49,7 @@ def test_navigate_play_and_exit_cleanly(server, tmp_path):
     assert problems == []
     assert server.calls("stream"), "no song was played"
     assert server.calls("getAlbum"), "the album detail pane was not loaded"
+    assert server.starred["song"] == {"s1-1"} and server.starred["album"] == {"al2"}, "not liked"
+    assert server.calls("updatePlaylist")[0]["songIdToAdd"] == "s1-1", "not added to the playlist"
     if shutil.which("ffmpeg"):
         assert len(list((tmp_path / "stick" / "Music").rglob("*.*"))) == 3, "the device was not synced"

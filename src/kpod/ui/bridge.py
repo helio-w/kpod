@@ -7,8 +7,8 @@ from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from kpod.backend import (
     FORMATS, MAX_PARALLEL, Album, Artist, Config, Device, DeviceStore, Pin, PinStore, Playlist, Result, Song,
-    SubsonicClient, clear_config, expand, find_devices, formats_for, load_config, make_plan, save_config,
-    sync_device,
+    Starred, SubsonicClient, clear_config, expand, find_devices, formats_for, load_config, make_plan,
+    save_config, sync_device,
 )
 
 from .models import DataclassListModel
@@ -21,7 +21,10 @@ class Backend(QObject):
     librariesChanged = Signal()
     libraryIdChanged = Signal()
     pinsChanged = Signal()
+    likedChanged = Signal()
+    playlistsChanged = Signal()  # ownPlaylistIds
     errorOccurred = Signal(str)
+    notification = Signal(str)  # a done action worth telling (e.g. songs added to a playlist)
     deviceSettingsChanged = Signal()
     syncChanged = Signal()  # syncing, syncDeviceId, syncProgress, syncText
     syncPlanReady = Signal(str, str)  # device id, summary ("" if nothing to do)
@@ -29,7 +32,7 @@ class Backend(QObject):
 
     # Internal: marshal worker results back to the GUI thread.
     _result = Signal(int, object, object)
-    _failed = Signal(int, str)
+    _failed = Signal(int, object, str)  # generation, on_error (or None), message
     _done = Signal()
     _syncProgress = Signal(int, int, str)
     _syncDone = Signal(object)  # Result, or an error message
@@ -46,6 +49,13 @@ class Backend(QObject):
         self._albums = DataclassListModel(Album, self)
         self._songs = DataclassListModel(Song, self)
         self._playlists = DataclassListModel(Playlist, self)
+        self._own_playlists = DataclassListModel(Playlist, self)  # the ones we may edit
+        self._liked_artists = DataclassListModel(Artist, self)
+        self._liked_albums = DataclassListModel(Album, self)
+        self._liked_songs = DataclassListModel(Song, self)
+        self._liked: set[str] = set()  # "kind:id" of liked items
+        self._like_pending = 0  # like/unlike requests in flight (see toggleLike)
+        self._detail_playlist_id = ""  # playlist shown by detailSongs, if any
         self._detail_albums = DataclassListModel(Album, self)
         self._detail_songs = DataclassListModel(Song, self)
         self._pins = DataclassListModel(Pin, self)
@@ -79,10 +89,12 @@ class Backend(QObject):
 
     # -- threading helpers ---------------------------------------------------
 
-    def _run(self, work: Callable, on_result: Callable, stream: bool = False) -> None:
+    def _run(self, work: Callable, on_result: Callable, stream: bool = False,
+             on_error: Callable[[str], None] | None = None) -> None:
         """Run `work` in a thread; deliver result(s) to `on_result` on the GUI thread.
 
         With stream=True, `work` returns an iterator and each item is delivered.
+        Failures go to `on_error` if given, to errorOccurred otherwise.
         """
         gen = self._generation
         self._pending += 1
@@ -94,7 +106,7 @@ class Backend(QObject):
                 for value in (work() if stream else [work()]):
                     self._result.emit(gen, on_result, value)
             except Exception as e:  # noqa: BLE001 - surface any failure to the UI
-                self._failed.emit(gen, str(e))
+                self._failed.emit(gen, on_error, str(e))
             finally:
                 self._done.emit()
 
@@ -104,9 +116,9 @@ class Backend(QObject):
         if gen == self._generation:
             callback(value)
 
-    def _on_failed(self, gen, message):
+    def _on_failed(self, gen, on_error, message):
         if gen == self._generation:
-            self.errorOccurred.emit(message)
+            (on_error or self.errorOccurred.emit)(message)
 
     def _on_done(self):
         self._pending -= 1
@@ -143,6 +155,10 @@ class Backend(QObject):
     albums = Property(QObject, lambda self: self._albums, constant=True)
     songs = Property(QObject, lambda self: self._songs, constant=True)
     playlists = Property(QObject, lambda self: self._playlists, constant=True)
+    ownPlaylists = Property(QObject, lambda self: self._own_playlists, constant=True)
+    likedArtists = Property(QObject, lambda self: self._liked_artists, constant=True)
+    likedAlbums = Property(QObject, lambda self: self._liked_albums, constant=True)
+    likedSongs = Property(QObject, lambda self: self._liked_songs, constant=True)
     detailAlbums = Property(QObject, lambda self: self._detail_albums, constant=True)
     detailSongs = Property(QObject, lambda self: self._detail_songs, constant=True)
     pins = Property(QObject, lambda self: self._pins, constant=True)
@@ -153,6 +169,16 @@ class Backend(QObject):
     def pinnedKeys(self):
         """["kind:id", ...], to bind pin states in QML."""
         return [p.key for p in self._pin_store.pins] if self._pin_store else []
+
+    @Property("QVariantList", notify=playlistsChanged)
+    def ownPlaylistIds(self):
+        """Ids of the playlists the user may edit (their own)."""
+        return [p.id for p in self._own_playlists.items()]
+
+    @Property("QVariantMap", notify=likedChanged)
+    def likedKeys(self):
+        """{"kind:id": true} of liked items: a map, as song lists check it on every row."""
+        return dict.fromkeys(self._liked, True)
 
     def _load_pins(self):
         account = f"{self._client.username}@{self._client.url}"
@@ -369,9 +395,12 @@ class Backend(QObject):
         self._client = None
         self._generation += 1
         self._libraries, self._library_id = [], ""
-        for model in (self._artists, self._albums, self._songs, self._playlists,
-                      self._detail_albums, self._detail_songs):
+        for model in (self._artists, self._albums, self._songs, self._playlists, self._own_playlists,
+                      self._detail_albums, self._detail_songs, self._liked_artists, self._liked_albums,
+                      self._liked_songs):
             model.set_items([])
+        self._liked, self._like_pending, self._detail_playlist_id = set(), 0, ""
+        self.likedChanged.emit()
         self._pin_store = None  # pins stay on disk for the next login
         self._pins.set_items([])
         self.pinsChanged.emit()
@@ -392,7 +421,9 @@ class Backend(QObject):
             return
         c, lib = self._client, self._lib
         self._generation += 1
-        for model in (self._artists, self._albums, self._songs, self._playlists):
+        self._like_pending = 0  # their results are dropped with the generation
+        for model in (self._artists, self._albums, self._songs, self._playlists, self._own_playlists,
+                      self._liked_artists, self._liked_albums, self._liked_songs):
             model.set_items([])
 
         def set_libraries(libs):
@@ -404,7 +435,13 @@ class Backend(QObject):
         self._run(lambda: c.artists(lib), self._artists.set_items)
         self._run(lambda: c.albums(lib), self._albums.append_items, stream=True)
         self._run(lambda: c.songs(lib), self._songs.append_items, stream=True)
-        self._run(c.playlists, self._playlists.set_items)
+        self._run(c.playlists, self._set_playlists)
+        self._run(lambda: c.starred(lib), self._set_starred)
+
+    def _set_playlists(self, playlists: list[Playlist]) -> None:
+        self._playlists.set_items(playlists)
+        self._own_playlists.set_items([p for p in playlists if p.owner == self._client.username])
+        self.playlistsChanged.emit()
 
     @Slot(str)
     def loadArtistAlbums(self, artist_id):
@@ -413,11 +450,13 @@ class Backend(QObject):
 
     @Slot(str)
     def loadAlbumSongs(self, album_id):
+        self._detail_playlist_id = ""
         self._detail_songs.set_items([])
         self._run(lambda: self._client.album_songs(album_id), self._detail_songs.set_items)
 
     @Slot(str)
     def loadPlaylistSongs(self, playlist_id):
+        self._detail_playlist_id = playlist_id
         self._detail_songs.set_items([])
         self._run(lambda: self._client.playlist_songs(playlist_id), self._detail_songs.set_items)
 
@@ -428,6 +467,96 @@ class Backend(QObject):
             return
         client, pick = self._client, Pin(kind, item_id, "", "")
         self._run(lambda: expand([pick], client)[0], self._player.play_songs)
+
+    # -- liked items -------------------------------------------------------------------
+
+    def _set_starred(self, starred: Starred) -> None:
+        if self._like_pending:  # a newer state is on its way (see toggleLike)
+            return
+        self._liked_artists.set_items(starred.artists)
+        self._liked_albums.set_items(starred.albums)
+        self._liked_songs.set_items(starred.songs)
+        self._liked = ({f"artist:{a.id}" for a in starred.artists} | {f"album:{a.id}" for a in starred.albums}
+                       | {f"song:{s.id}" for s in starred.songs})
+        self.likedChanged.emit()
+
+    @Slot(str, str)
+    def toggleLike(self, kind, item_id):
+        """Like or unlike a song, album or artist.
+
+        The heart changes at once; the liked lists are reloaded once no request is left in
+        flight (an earlier reload could otherwise land last and miss a later change).
+        """
+        if not self._client or kind not in ("song", "album", "artist"):
+            return
+        client, key = self._client, f"{kind}:{item_id}"
+        on = key not in self._liked
+        self._liked ^= {key}
+        self.likedChanged.emit()
+        self._like_pending += 1
+
+        def finished(_):
+            self._like_pending -= 1
+            if not self._like_pending:
+                lib = self._lib
+                self._run(lambda: client.starred(lib), self._set_starred)
+
+        def failed(message):
+            self._liked ^= {key}
+            self.likedChanged.emit()
+            self.errorOccurred.emit(f"Could not {'like' if on else 'unlike'} it: {message}")
+            finished(None)
+
+        self._run(lambda: client.star(kind, item_id, on), finished, on_error=failed)
+
+    # -- playlist edits ------------------------------------------------------------------
+
+    def _song_ids(self, client: SubsonicClient, kind: str, item_id: str) -> list[str]:
+        """Songs of a song, album, artist or playlist (blocking: runs on a worker thread)."""
+        if kind == "song":
+            return [item_id]
+        return [s.id for s in expand([Pin(kind, item_id, "", "")], client)[0]]
+
+    def _playlist_edited(self, playlist_id: str, message: str) -> None:
+        """Reload the playlists (counts changed) and the edited one if it's shown."""
+        self.notification.emit(message)
+        self._run(self._client.playlists, self._set_playlists)
+        if self._detail_playlist_id == playlist_id:
+            self.loadPlaylistSongs(playlist_id)
+
+    @Slot(str, str, str)
+    def addToPlaylist(self, playlist_id, kind, item_id):
+        """Add a song, or the songs of an album, artist or playlist (those already there are skipped)."""
+        if not self._client:
+            return
+        client = self._client
+        name = next((p.name for p in self._playlists.items() if p.id == playlist_id), "the playlist")
+
+        def added(count):
+            songs = "1 song" if count == 1 else f"{count} songs"
+            text = f"{songs} added to {name}" if count else f"Already in {name}"
+            self._playlist_edited(playlist_id, text)
+
+        self._run(lambda: client.add_to_playlist(playlist_id, self._song_ids(client, kind, item_id)), added)
+
+    @Slot(str, str, str)
+    def addToNewPlaylist(self, name, kind, item_id):
+        """Create a playlist holding a song, or the songs of an album, artist or playlist."""
+        name = name.strip()
+        if not self._client or not name:
+            return
+        client = self._client
+        self._run(lambda: client.create_playlist(name, self._song_ids(client, kind, item_id)),
+                  lambda playlist_id: self._playlist_edited(playlist_id, f"Playlist {name} created"))
+
+    @Slot(str, int, str)
+    def removeFromPlaylist(self, playlist_id, index, song_id):
+        """Remove the playlist's entry at `index` (`song_id`, checked on the server side)."""
+        if not self._client:
+            return
+        client = self._client
+        self._run(lambda: client.remove_from_playlist(playlist_id, index, song_id),
+                  lambda _: self._playlist_edited(playlist_id, "Removed from the playlist"))
 
     @Slot(str, str, str, str)
     def togglePin(self, kind, item_id, name, cover_art):

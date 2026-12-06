@@ -24,6 +24,7 @@ ListPage {
         pinId: itemId
         pinName: name
         pinCover: cover_art
+        liked: backend.likedKeys[`album:${itemId}`] ?? false
         contentItem: RowLayout {
             spacing: Kirigami.Units.largeSpacing
             Cover { coverId: cover_art }
@@ -33,6 +34,10 @@ ListPage {
                 title: name
                 subtitle: [artist, year > 0 ? year : "", qsTr("%n song(s)", "", song_count)]
                           .filter(x => x).join(" · ")
+            }
+            LikedIcon {
+                visible: albumDelegate.liked
+                selected: albumDelegate.selected
             }
         }
         onClicked: {

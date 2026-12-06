@@ -24,16 +24,19 @@ ListPage {
         required property int sampling_rate
         required property int bit_depth
         readonly property bool current: backend.player.currentId === itemId
+        readonly property bool liked: backend.likedKeys[`song:${itemId}`] ?? false
+
+        // Explicit position: the cursor position is unreliable on Wayland.
+        function openMenu(x, y) {
+            applicationWindow().openSongMenu(page.filterModel, index, songDelegate, x, y,
+                                             page.pinKind === "playlist" ? page.pinId : "")
+        }
 
         onClicked: backend.player.playList(page.filterModel, index)
-        // Explicit position: the cursor position is unreliable on Wayland.
-        onPressAndHold: applicationWindow().openSongMenu(page.filterModel, index, songDelegate,
-                                                         width / 2, height / 2)
+        onPressAndHold: openMenu(width / 2, height / 2)
         TapHandler {
             acceptedButtons: Qt.RightButton
-            onTapped: eventPoint => applicationWindow().openSongMenu(page.filterModel, songDelegate.index,
-                                                                    songDelegate, eventPoint.position.x,
-                                                                    eventPoint.position.y)
+            onTapped: eventPoint => songDelegate.openMenu(eventPoint.position.x, eventPoint.position.y)
         }
 
         contentItem: RowLayout {
@@ -48,6 +51,10 @@ ListPage {
                            applicationWindow().formatAudio(songDelegate.suffix, songDelegate.bit_rate,
                                                            songDelegate.sampling_rate, songDelegate.bit_depth)]
                           .filter(x => x).join(" · ")
+            }
+            LikedIcon {
+                visible: songDelegate.liked
+                selected: songDelegate.selected
             }
             Kirigami.Icon {
                 Layout.preferredWidth: Kirigami.Units.iconSizes.small

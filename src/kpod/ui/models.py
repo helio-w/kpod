@@ -3,7 +3,7 @@
 from dataclasses import fields
 
 from PySide6.QtCore import (
-    Property, QAbstractListModel, QByteArray, QModelIndex, QSortFilterProxyModel, Qt, Signal,
+    Property, QAbstractListModel, QByteArray, QModelIndex, QSortFilterProxyModel, Qt, Signal, Slot,
 )
 
 from kpod.backend import matches, query_terms, search_key
@@ -91,6 +91,17 @@ class FilterModel(QSortFilterProxyModel):
         if not self._terms:
             return True
         return matches(self.sourceModel().search_key(row), self._terms)
+
+    @Slot(int, result=int)
+    def sourceRow(self, row):
+        """Row of the source model shown at `row` (e.g. a song's position in its playlist)."""
+        return self.mapToSource(self.index(row, 0)).row()
+
+    @Slot(int, result=str)
+    def itemId(self, row):
+        """Id of the item shown at `row` ("" if out of range)."""
+        source = self.sourceRow(row)
+        return self.sourceModel()._items[source].id if source >= 0 else ""
 
     def items(self) -> list:
         """Source items currently accepted, in view order."""

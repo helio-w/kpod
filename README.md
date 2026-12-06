@@ -1,7 +1,9 @@
 # Kpod
 
 A Kirigami app to browse a [Navidrome](https://www.navidrome.org/) server:
-artists, albums, songs and playlists, with multi-library support. No playback.
+artists, albums, songs and playlists, with multi-library support. Plays them (here or on a
+Google Cast device), likes songs, albums and artists, adds songs to your playlists, and syncs
+them to USB drives and iPods.
 
 - `src/kpod/backend/` — GUI-agnostic Subsonic API client (stdlib + `keyring`)
 - `src/kpod/ui/` — PySide6 bridge and Kirigami QML UI

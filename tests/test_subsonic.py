@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from fake_server import PASSWORD, USER
-from kpod.backend import Album, Library, Song, SubsonicClient, SubsonicError
+from kpod.backend import Album, Library, Song, Starred, SubsonicClient, SubsonicError
 
 
 def test_ping_and_token_auth(client, server):
@@ -65,6 +65,54 @@ def test_playlists(client):
     (playlist,) = client.playlists()
     assert (playlist.id, playlist.name, playlist.owner, playlist.song_count) == ("p1", "Faves", USER, 3)
     assert [s.id for s in client.playlist_songs("p1")] == ["s2-0", "s2-1", "s2-2"]
+
+
+def test_create_playlist(client, server):
+    playlist_id = client.create_playlist("New", ["s2-1", "s2-0"])
+    assert server.playlists[playlist_id] == {"name": "New", "owner": USER, "songs": ["s2-1", "s2-0"]}
+    assert [p.name for p in client.playlists()] == ["Faves", "New"]
+
+
+def test_create_big_playlist_in_batches(client, server):
+    ids = [f"s1-{i}" for i in range(250)]
+    playlist_id = client.create_playlist("Big", ids)
+    assert server.playlists[playlist_id]["songs"] == ids
+    assert len(server.calls("createPlaylist")) == 1 and len(server.calls("updatePlaylist")) == 2
+
+
+def test_add_to_playlist_skips_songs_already_there(client, server):
+    assert client.add_to_playlist("p1", ["s2-1", "s1-0", "s1-0", "s1-1"]) == 2
+    assert server.playlists["p1"]["songs"] == ["s2-0", "s2-1", "s2-2", "s1-0", "s1-1"]
+    assert client.add_to_playlist("p1", ["s2-0"]) == 0
+
+
+def test_remove_from_playlist_by_index(client, server):
+    server.playlists["p1"]["songs"] = ["s2-0", "s2-1", "s2-0"]
+    client.remove_from_playlist("p1", 2, "s2-0")  # the second occurrence, not the first
+    assert server.playlists["p1"]["songs"] == ["s2-0", "s2-1"]
+
+
+def test_remove_from_a_playlist_that_changed(client, server):
+    server.playlists["p1"]["songs"] = ["s2-2", "s2-1"]  # edited elsewhere since it was shown
+    client.remove_from_playlist("p1", 0, "s2-1")
+    assert server.playlists["p1"]["songs"] == ["s2-2"]
+    with pytest.raises(SubsonicError, match="no longer"):
+        client.remove_from_playlist("p1", 0, "s2-0")
+    assert server.playlists["p1"]["songs"] == ["s2-2"]
+
+
+def test_star_and_unstar(client, server):
+    assert client.starred() == Starred([], [], [])
+    client.star("song", "s2-1")
+    client.star("album", "al1")
+    client.star("artist", "ar2")
+    assert server.calls("star")[1]["albumId"] == "al1" and server.calls("star")[2]["artistId"] == "ar2"
+    starred = client.starred()
+    assert ([a.id for a in starred.artists], [a.id for a in starred.albums], [s.id for s in starred.songs]) \
+        == (["ar2"], ["al1"], ["s2-1"])
+    assert client.starred("2").albums == [] and server.calls("getStarred2")[-1]["musicFolderId"] == "2"
+    client.star("song", "s2-1", on=False)
+    assert client.starred().songs == []
 
 
 def test_cover_urls_share_a_salt_but_api_calls_do_not(client, server):

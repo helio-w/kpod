@@ -123,6 +123,93 @@ def test_bad_pin_reports_an_error(make_backend, server):
     assert errors and backend.pinnedKeys == []
 
 
+# -- liked items & playlist edits ------------------------------------------------------
+
+
+@pytest.fixture
+def logged_in(make_backend, server, wait):
+    save_config(Config(server.url, USER, PASSWORD))
+    backend = make_backend()
+    wait(lambda: loaded(backend))
+    return backend
+
+
+def test_like_and_unlike(logged_in, server, wait):
+    backend = logged_in
+    server.starred["album"].add("al1")
+    backend.refresh()
+    wait(lambda: backend.likedAlbums.count == 1)
+    assert backend.likedKeys == {"album:al1": True}
+
+    backend.toggleLike("song", "s2-1")
+    backend.toggleLike("artist", "ar2")
+    backend.toggleLike("album", "al1")
+    assert set(backend.likedKeys) == {"song:s2-1", "artist:ar2"}  # at once, before the server answers
+    wait(lambda: not backend.busy)
+    assert server.starred == {"song": {"s2-1"}, "artist": {"ar2"}, "album": set()}
+    assert [s.id for s in backend.likedSongs.items()] == ["s2-1"]
+    assert [a.id for a in backend.likedArtists.items()] == ["ar2"] and backend.likedAlbums.count == 0
+
+
+def test_failed_like_is_undone(logged_in, server, wait):
+    backend = logged_in
+    errors = []
+    backend.errorOccurred.connect(errors.append)
+    server.failing.add("star")
+    backend.toggleLike("song", "s2-1")
+    assert backend.likedKeys == {"song:s2-1": True}
+    wait(lambda: errors)
+    assert "star failed" in errors[0] and backend.likedKeys == {}
+
+
+def test_liked_items_are_per_library_and_cleared_at_logout(logged_in, server, wait):
+    backend = logged_in
+    server.starred["song"] |= {"s1-0", "s2-0"}
+    backend.setLibrary("2")
+    wait(lambda: loaded(backend) and backend.likedSongs.count)
+    assert [s.id for s in backend.likedSongs.items()] == ["s2-0"]
+    backend.logout()
+    assert backend.likedKeys == {} and backend.likedSongs.count == 0
+
+
+def test_own_playlists(logged_in, server, wait):
+    backend = logged_in
+    server.playlists["p9"] = {"name": "Theirs", "owner": "someone", "songs": []}
+    backend.refresh()
+    wait(lambda: loaded(backend) and backend.playlists.count == 2)
+    assert [p.id for p in backend.ownPlaylists.items()] == ["p1"]
+    assert backend.ownPlaylistIds == ["p1"]
+
+
+def test_add_to_playlists(logged_in, server, wait):
+    backend = logged_in
+    messages = []
+    backend.notification.connect(messages.append)
+    backend.loadPlaylistSongs("p1")
+    backend.addToPlaylist("p1", "song", "s1-5")
+    wait(lambda: backend.detailSongs.count == 4)  # the shown playlist is reloaded
+    assert server.playlists["p1"]["songs"][-1] == "s1-5" and messages == ["1 song added to Faves"]
+    wait(lambda: backend.playlists.items()[0].song_count == 4)
+
+    backend.addToPlaylist("p1", "album", "al2")  # all already there
+    wait(lambda: len(messages) == 2)
+    assert messages[1] == "Already in Faves" and len(server.playlists["p1"]["songs"]) == 4
+
+    backend.addToNewPlaylist(" Mix ", "artist", "ar2")
+    wait(lambda: backend.playlists.count == 2)
+    assert server.playlists["p2"] == {"name": "Mix", "owner": USER, "songs": ["s2-0", "s2-1", "s2-2"]}
+    assert messages[2] == "Playlist Mix created" and backend.ownPlaylists.count == 2
+
+
+def test_remove_from_playlist(logged_in, server, wait):
+    backend = logged_in
+    backend.loadPlaylistSongs("p1")
+    wait(lambda: backend.detailSongs.count == 3)
+    backend.removeFromPlaylist("p1", 1, "s2-1")
+    wait(lambda: backend.detailSongs.count == 2)
+    assert server.playlists["p1"]["songs"] == ["s2-0", "s2-2"]
+
+
 # -- devices & sync --------------------------------------------------------------------
 
 
