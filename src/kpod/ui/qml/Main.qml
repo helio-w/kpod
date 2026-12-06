@@ -87,6 +87,13 @@ Kirigami.ApplicationWindow {
         newPlaylistDialog.open()
     }
 
+    // Asks for confirmation, then deletes a playlist on the server.
+    function deletePlaylist(id, name) {
+        deletePlaylistDialog.playlistId = id
+        deletePlaylistDialog.title = qsTr("Delete %1?").arg(name)
+        deletePlaylistDialog.open()
+    }
+
     function openPinMenu(kind, id, name, cover, parentItem, x, y) {
         pinMenu.kind = kind
         pinMenu.itemId = id
@@ -474,8 +481,33 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    Kirigami.PromptDialog {
+        id: deletePlaylistDialog
+        property string playlistId
+
+        subtitle: qsTr("The playlist is deleted on the server, for every app. Devices that sync it "
+                       + "drop it on their next sync.")
+        standardButtons: Kirigami.Dialog.NoButton
+        customFooterActions: [
+            Kirigami.Action {
+                text: qsTr("Delete")
+                icon.name: "edit-delete"
+                onTriggered: {
+                    backend.deletePlaylist(deletePlaylistDialog.playlistId)
+                    deletePlaylistDialog.close()
+                }
+            },
+            Kirigami.Action {
+                text: qsTr("Cancel")
+                icon.name: "dialog-cancel"
+                onTriggered: deletePlaylistDialog.close()
+            }
+        ]
+    }
+
     // Shared context menu of artists, albums and playlists (see ListItem.openPinMenu):
-    // play, like (not playlists), add to a playlist, pin to the sidebar, pick for a plugged device.
+    // play, like (not playlists), add to a playlist, pin to the sidebar, pick for a plugged device,
+    // delete (own playlists).
     Controls.Menu {
         id: pinMenu
         property string kind
@@ -525,6 +557,14 @@ Kirigami.ApplicationWindow {
             onObjectAdded: (index, object) => pinMenu.insertItem(index + 4, object)  // after Play, Like, Add, Pin
             onObjectRemoved: (index, object) => pinMenu.removeItem(object)
         }
+
+        Controls.MenuItem {
+            visible: pinMenu.kind === "playlist" && backend.ownPlaylistIds.includes(pinMenu.itemId)
+            height: visible ? implicitHeight : 0  // a hidden item still takes its height in a Menu
+            text: qsTr("Delete Playlist…")
+            icon.name: "edit-delete"
+            onTriggered: root.deletePlaylist(pinMenu.itemId, pinMenu.name)
+        }
     }
 
     Connections {
@@ -537,6 +577,11 @@ Kirigami.ApplicationWindow {
         function onConfiguredChanged() { root.showSection(backend.configured ? artistsPage : loginPage) }
         function onErrorOccurred(message) { root.showPassiveNotification(message, "long") }
         function onNotification(message) { root.showPassiveNotification(message) }
+        function onPlaylistDeleted(id) {
+            // Close its songs (detail pane, or the page of its pin).
+            if (root.pageStack.items.some(page => page.pinKind === "playlist" && page.pinId === id))
+                root.showSection(root.currentSection ?? playlistsPage)
+        }
         function onSyncFinished(message) { root.showPassiveNotification(message, "long") }
         function onLibraryIdChanged() {
             // A pinned item is library-independent: keep it open.

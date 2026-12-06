@@ -95,6 +95,12 @@ def test_plan(client, stick):
     assert plan.playlists == {"Faves": ["s2-0", "s2-1", "s2-2"]} and plan.remove == []
 
 
+def test_deleted_playlist_is_skipped(client, stick, server):
+    del server.playlists["p1"]
+    plan = make_plan(stick, client, DeviceSettings("original", [ALBUM2, PLAYLIST]))
+    assert [s.id for s in plan.add] == ["s2-0", "s2-1", "s2-2"] and plan.playlists == {}
+
+
 def test_cancel_keeps_a_valid_manifest(client, stick, monkeypatch):
     monkeypatch.setattr("kpod.backend.sync.engine.CHECKPOINT", 2)
     cancel = threading.Event()

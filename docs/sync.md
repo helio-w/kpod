@@ -76,6 +76,7 @@ songs album by album. Keeping only 2 × N songs ahead bounds the local disk spac
 | A cover request fails (network) | The song is added without a cover; the cover is tried again on the next sync. |
 | Device full, unplugged, libgpod error | The sync stops; the checkpoint saves what was done. |
 | Cancel | Stops at the next song; songs being prepared are dropped; checkpoint. Playlists are written on the next complete sync. |
+| A picked playlist was deleted on the server | Skipped: its songs are removed unless picked otherwise. Deleting a playlist in Kpod also unpicks it on every device. |
 | The iPod database can't be signed | The sync fails with an error instead of leaving an iPod that shows no music. |
 | Killed between the database write and the manifest save | The next sync prunes the tracks missing from the manifest and adds them again. |
 

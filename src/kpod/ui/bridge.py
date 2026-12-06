@@ -1,5 +1,10 @@
-"""QObject exposing the backend to QML. Network calls run on worker threads."""
+"""QObject exposing the backend to QML. Network calls run on worker threads.
 
+User actions (login, likes, playlist edits, pins, sync...) are logged on the "kpod" logger,
+which `app.py` prints on stdout.
+"""
+
+import logging
 import threading
 from collections.abc import Callable
 
@@ -14,6 +19,8 @@ from kpod.backend import (
 from .models import DataclassListModel
 from .player import Player
 
+log = logging.getLogger(__name__)
+
 
 class Backend(QObject):
     configuredChanged = Signal()
@@ -23,6 +30,7 @@ class Backend(QObject):
     pinsChanged = Signal()
     likedChanged = Signal()
     playlistsChanged = Signal()  # ownPlaylistIds
+    playlistDeleted = Signal(str)  # id: pages showing it close
     errorOccurred = Signal(str)
     notification = Signal(str)  # a done action worth telling (e.g. songs added to a playlist)
     deviceSettingsChanged = Signal()
@@ -70,6 +78,7 @@ class Backend(QObject):
 
         self._player = Player(self.client, self)
         self._player.errorOccurred.connect(self.errorOccurred)
+        self.errorOccurred.connect(lambda message: log.warning("%s", message))
 
         self._result.connect(self._on_result)
         self._failed.connect(self._on_failed)
@@ -175,6 +184,15 @@ class Backend(QObject):
         """Ids of the playlists the user may edit (their own)."""
         return [p.id for p in self._own_playlists.items()]
 
+    def _describe(self, kind: str, item_id: str) -> str:
+        """'album "Name"' from the loaded lists, for the log ('album <id>' if not loaded)."""
+        models = {"song": (self._songs, self._detail_songs, self._liked_songs),
+                  "album": (self._albums, self._detail_albums, self._liked_albums),
+                  "artist": (self._artists, self._liked_artists),
+                  "playlist": (self._playlists,)}.get(kind, ())
+        item = next((i for m in models if (i := m.find(item_id))), None)
+        return f'{kind} "{getattr(item, "title", None) or item.name}"' if item else f"{kind} {item_id}"
+
     @Property("QVariantMap", notify=likedChanged)
     def likedKeys(self):
         """{"kind:id": true} of liked items: a map, as song lists check it on every row."""
@@ -238,7 +256,8 @@ class Backend(QObject):
         device = self._device(device_id)
         if device and self._device_store:
             try:
-                self._device_store.toggle_item(device, Pin(kind, item_id, name, cover_art))
+                picked = self._device_store.toggle_item(device, Pin(kind, item_id, name, cover_art))
+                log.info('%s %s "%s" for %s', "Picked" if picked else "Unpicked", kind, name, device.name)
             except (OSError, ValueError) as e:
                 self.errorOccurred.emit(f"Could not save sync settings: {e}")
             self.deviceSettingsChanged.emit()
@@ -249,6 +268,7 @@ class Backend(QObject):
         if device and self._device_store:
             try:
                 self._device_store.set_format(device, fmt)
+                log.info("Format of %s: %s", device.name, fmt)
             except (OSError, ValueError) as e:
                 self.errorOccurred.emit(f"Could not save sync settings: {e}")
             self.deviceSettingsChanged.emit()
@@ -261,6 +281,7 @@ class Backend(QObject):
             library = content.removeprefix("library:") if content.startswith("library:") else None
             try:
                 self._device_store.set_library(device, library)
+                log.info("Content of %s: %s", device.name, content)
             except OSError as e:
                 self.errorOccurred.emit(f"Could not save sync settings: {e}")
             self.deviceSettingsChanged.emit()
@@ -271,6 +292,7 @@ class Backend(QObject):
         if device and self._device_store:
             try:
                 self._device_store.set_parallel(device, parallel)
+                log.info("Parallel downloads for %s: %s", device.name, parallel)
             except OSError as e:
                 self.errorOccurred.emit(f"Could not save sync settings: {e}")
             self.deviceSettingsChanged.emit()
@@ -303,6 +325,7 @@ class Backend(QObject):
         if not device or not client or not self._device_store or self.syncing:
             return
         settings = self._device_store.settings(device)
+        log.info("Syncing %s (%s)", device.name, device.mount)
         self._sync_cancel = cancel = threading.Event()
         self._sync_device_id, self._sync_progress, self._sync_text = device_id, 0.0, "Preparing…"
         self.syncChanged.emit()
@@ -321,6 +344,8 @@ class Backend(QObject):
 
     @Slot()
     def cancelSync(self):
+        if self.syncing:
+            log.info("Cancelling the sync")
         self._sync_cancel.set()
 
     def shutdown(self, timeout: float = 10) -> None:
@@ -348,6 +373,7 @@ class Backend(QObject):
                 message += f", {len(result.failed)} failed ({result.failed[0]})"
         else:
             message = f"Sync failed: {result}"
+        log.info("%s", message)
         self.syncFinished.emit(message)
 
     @Property(bool, notify=syncChanged)
@@ -377,6 +403,7 @@ class Backend(QObject):
             save_config(Config(client.url, client.username, password))
 
         def connected(_):
+            log.info("Logged in as %s on %s", client.username, client.url)
             self._client = client
             self._load_pins()
             self.configuredChanged.emit()
@@ -387,6 +414,7 @@ class Backend(QObject):
 
     @Slot()
     def logout(self):
+        log.info("Logged out")
         self._player.stop()
         self._sync_cancel.set()
         self._device_store = None
@@ -411,6 +439,8 @@ class Backend(QObject):
     @Slot(str)
     def setLibrary(self, library_id):
         if library_id != self._library_id:
+            name = next((lib["name"] for lib in self._libraries if lib["id"] == library_id), "all libraries")
+            log.info("Library: %s", name)
             self._library_id = library_id
             self.libraryIdChanged.emit()
             self.refresh()
@@ -420,6 +450,7 @@ class Backend(QObject):
         if not self._client:
             return
         c, lib = self._client, self._lib
+        log.info("Loading the library from %s", c.url)
         self._generation += 1
         self._like_pending = 0  # their results are dropped with the generation
         for model in (self._artists, self._albums, self._songs, self._playlists, self._own_playlists,
@@ -466,6 +497,7 @@ class Backend(QObject):
         if not self._client:
             return
         client, pick = self._client, Pin(kind, item_id, "", "")
+        log.info("Play %s", self._describe(kind, item_id))
         self._run(lambda: expand([pick], client)[0], self._player.play_songs)
 
     # -- liked items -------------------------------------------------------------------
@@ -491,11 +523,16 @@ class Backend(QObject):
             return
         client, key = self._client, f"{kind}:{item_id}"
         on = key not in self._liked
+        what = self._describe(kind, item_id)
         self._liked ^= {key}
         self.likedChanged.emit()
         self._like_pending += 1
 
-        def finished(_):
+        def done(_):
+            log.info("%s %s", "Liked" if on else "Unliked", what)
+            finished()
+
+        def finished():
             self._like_pending -= 1
             if not self._like_pending:
                 lib = self._lib
@@ -504,10 +541,10 @@ class Backend(QObject):
         def failed(message):
             self._liked ^= {key}
             self.likedChanged.emit()
-            self.errorOccurred.emit(f"Could not {'like' if on else 'unlike'} it: {message}")
-            finished(None)
+            self.errorOccurred.emit(f"Could not {'like' if on else 'unlike'} {what}: {message}")
+            finished()
 
-        self._run(lambda: client.star(kind, item_id, on), finished, on_error=failed)
+        self._run(lambda: client.star(kind, item_id, on), done, on_error=failed)
 
     # -- playlist edits ------------------------------------------------------------------
 
@@ -531,10 +568,12 @@ class Backend(QObject):
             return
         client = self._client
         name = next((p.name for p in self._playlists.items() if p.id == playlist_id), "the playlist")
+        what = self._describe(kind, item_id)
 
         def added(count):
             songs = "1 song" if count == 1 else f"{count} songs"
             text = f"{songs} added to {name}" if count else f"Already in {name}"
+            log.info('Added %s of %s to playlist "%s"', songs, what, name)
             self._playlist_edited(playlist_id, text)
 
         self._run(lambda: client.add_to_playlist(playlist_id, self._song_ids(client, kind, item_id)), added)
@@ -545,9 +584,13 @@ class Backend(QObject):
         name = name.strip()
         if not self._client or not name:
             return
-        client = self._client
-        self._run(lambda: client.create_playlist(name, self._song_ids(client, kind, item_id)),
-                  lambda playlist_id: self._playlist_edited(playlist_id, f"Playlist {name} created"))
+        client, what = self._client, self._describe(kind, item_id)
+
+        def created(playlist_id):
+            log.info('Created playlist "%s" (%s) with %s', name, playlist_id, what)
+            self._playlist_edited(playlist_id, f"Playlist {name} created")
+
+        self._run(lambda: client.create_playlist(name, self._song_ids(client, kind, item_id)), created)
 
     @Slot(str, int, str)
     def removeFromPlaylist(self, playlist_id, index, song_id):
@@ -555,15 +598,49 @@ class Backend(QObject):
         if not self._client:
             return
         client = self._client
-        self._run(lambda: client.remove_from_playlist(playlist_id, index, song_id),
-                  lambda _: self._playlist_edited(playlist_id, "Removed from the playlist"))
+        what, playlist = self._describe("song", song_id), self._describe("playlist", playlist_id)
+
+        def removed(_):
+            log.info("Removed %s (position %s) from %s", what, index, playlist)
+            self._playlist_edited(playlist_id, "Removed from the playlist")
+
+        self._run(lambda: client.remove_from_playlist(playlist_id, index, song_id), removed)
+
+    @Slot(str)
+    def deletePlaylist(self, playlist_id):
+        """Delete a playlist on the server; unpin it and unpick it on every device."""
+        if not self._client:
+            return
+        client = self._client
+        name = next((p.name for p in self._playlists.items() if p.id == playlist_id), playlist_id)
+
+        def deleted(_):
+            log.info('Deleted playlist "%s" (%s)', name, playlist_id)
+            try:
+                if self._pin_store and self._pin_store.remove("playlist", playlist_id):
+                    self._pins.set_items(self._pin_store.pins)
+                    self.pinsChanged.emit()
+                if self._device_store and (count := self._device_store.forget_item("playlist", playlist_id)):
+                    log.info("Unpicked it on %s device(s)", count)
+                    self.deviceSettingsChanged.emit()
+            except OSError as e:
+                self.errorOccurred.emit(f"Could not save settings: {e}")
+            if self._detail_playlist_id == playlist_id:
+                self._detail_playlist_id = ""
+                self._detail_songs.set_items([])
+            self.playlistDeleted.emit(playlist_id)
+            self.notification.emit(f"Playlist {name} deleted")
+            self._run(client.playlists, self._set_playlists)
+
+        self._run(lambda: client.delete_playlist(playlist_id), deleted)
 
     @Slot(str, str, str, str)
     def togglePin(self, kind, item_id, name, cover_art):
         if not self._pin_store:
             return
         try:
-            self._pin_store.toggle(Pin(kind, item_id, name, cover_art))
+            pinned = self._pin_store.toggle(Pin(kind, item_id, name, cover_art))
+            log.info('%s %s "%s"', "Pinned" if pinned else "Unpinned", kind, name)
         except (OSError, ValueError) as e:
             self.errorOccurred.emit(f"Could not save pins: {e}")
         self._pins.set_items(self._pin_store.pins)

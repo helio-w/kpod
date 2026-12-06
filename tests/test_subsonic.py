@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from fake_server import PASSWORD, USER
-from kpod.backend import Album, Library, Song, Starred, SubsonicClient, SubsonicError
+from kpod.backend import Album, Library, NotFound, Song, Starred, SubsonicClient, SubsonicError
 
 
 def test_ping_and_token_auth(client, server):
@@ -99,6 +99,15 @@ def test_remove_from_a_playlist_that_changed(client, server):
     with pytest.raises(SubsonicError, match="no longer"):
         client.remove_from_playlist("p1", 0, "s2-0")
     assert server.playlists["p1"]["songs"] == ["s2-2"]
+
+
+def test_delete_playlist(client, server):
+    client.delete_playlist("p1")
+    assert client.playlists() == []
+    with pytest.raises(NotFound):
+        client.playlist_songs("p1")
+    with pytest.raises(NotFound):
+        client.delete_playlist("p1")
 
 
 def test_star_and_unstar(client, server):

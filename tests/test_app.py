@@ -51,5 +51,9 @@ def test_navigate_play_and_exit_cleanly(server, tmp_path):
     assert server.calls("getAlbum"), "the album detail pane was not loaded"
     assert server.starred["song"] == {"s1-1"} and server.starred["album"] == {"al2"}, "not liked"
     assert server.calls("updatePlaylist")[0]["songIdToAdd"] == "s1-1", "not added to the playlist"
+    assert "p1" not in server.playlists, "the playlist was not deleted"
+    for action in ('Liked song "Song 1"', 'Added 1 song of song "Song 1" to playlist "Faves"',
+                   'Deleted playlist "Faves" (p1)'):
+        assert action in result.stdout, f"{action!r} not logged on stdout"
     if shutil.which("ffmpeg"):
         assert len(list((tmp_path / "stick" / "Music").rglob("*.*"))) == 3, "the device was not synced"

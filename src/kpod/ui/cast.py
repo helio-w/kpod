@@ -196,7 +196,7 @@ class CastOutput(Output):
         kind = (answer.response or {}).get("type", "")
         if kind in ("LOAD_FAILED", "LOAD_CANCELLED", "INVALID_REQUEST"):
             raise RuntimeError(f"the device refused the song ({kind})")
-        log.info("cast %s: playing %s (%s)", self.name, song.title, mime)
+        log.debug("cast %s: playing %s (%s)", self.name, song.title, mime)
 
     def _media_call(self, method: str, *args):
         if self._cast is not None and self._cast.media_controller.status.media_session_id is not None:

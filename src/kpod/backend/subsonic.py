@@ -30,6 +30,10 @@ class SubsonicError(Exception):
     pass
 
 
+class NotFound(SubsonicError):
+    """The requested item doesn't exist (Subsonic error 70), e.g. a deleted playlist."""
+
+
 class NoCoverArt(SubsonicError):
     """The server answered, but has no cover image for this id."""
 
@@ -160,7 +164,9 @@ class SubsonicClient:
             raise SubsonicError(f"Invalid response: {e}") from e
         resp = data.get("subsonic-response", {})
         if resp.get("status") != "ok":
-            raise SubsonicError(resp.get("error", {}).get("message", "Unknown server error"))
+            error = resp.get("error", {})
+            raise (NotFound if error.get("code") == 70 else SubsonicError)(
+                error.get("message", "Unknown server error"))
         return resp
 
     # -- API ---------------------------------------------------------------
@@ -250,6 +256,9 @@ class SubsonicClient:
                 raise SubsonicError("The song is no longer in this playlist")
             index = ids.index(song_id)
         self._get("updatePlaylist", playlistId=playlist_id, songIndexToRemove=index)
+
+    def delete_playlist(self, playlist_id: str) -> None:
+        self._get("deletePlaylist", id=playlist_id)
 
     # -- liked ("starred") items -------------------------------------------------
 

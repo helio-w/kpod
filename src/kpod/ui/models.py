@@ -47,6 +47,10 @@ class DataclassListModel(QAbstractListModel):
     def items(self) -> list:
         return list(self._items)
 
+    def find(self, item_id: str):
+        """The item with this id, or None."""
+        return next((i for i in self._items if i.id == item_id), None)
+
     def set_items(self, items: list) -> None:
         self.beginResetModel()
         self._items = list(items)

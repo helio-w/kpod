@@ -105,8 +105,8 @@ class StreamProxy:
 
             def _forward(self, body: bool):
                 route = proxy._route(self.path.split("?", 1)[0])
-                log.info("cast proxy: %s %s Range=%s from %s%s", self.command, self.path[:12],
-                         self.headers.get("Range"), self.client_address[0], "" if route else " (unknown)")
+                log.debug("cast proxy: %s %s Range=%s from %s%s", self.command, self.path[:12],
+                          self.headers.get("Range"), self.client_address[0], "" if route else " (unknown)")
                 if route is None:
                     return self._fail(404)
                 upstream, mime = route
@@ -121,8 +121,8 @@ class StreamProxy:
                     log.warning("cast proxy: %s", e)
                     return self._fail(502)
                 with response:
-                    log.info("cast proxy: -> %s %s, %s bytes", response.status,
-                             response.headers.get("Content-Type"), response.headers.get("Content-Length"))
+                    log.debug("cast proxy: -> %s %s, %s bytes", response.status,
+                              response.headers.get("Content-Type"), response.headers.get("Content-Length"))
                     self.send_response(response.status)
                     for name in RELAYED:
                         if value := response.headers.get(name):

@@ -17,6 +17,22 @@ from .models import FilterModel
 from .mpris import start_mpris
 
 
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+def setup_logging(debug: bool = False) -> None:
+    """Kpod's own log (user actions, playback, warnings) on stdout. With `debug` (KPOD_DEBUG),
+    debug messages too, and other libraries' (e.g. what pychromecast exchanges) on stderr."""
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    kpod_log = logging.getLogger("kpod")
+    kpod_log.handlers[:] = [handler]
+    kpod_log.setLevel(logging.DEBUG if debug else logging.INFO)
+    kpod_log.propagate = False  # not twice with the root handler below
+    if debug:
+        logging.basicConfig(level=logging.DEBUG, format=LOG_FORMAT)
+
+
 def main() -> int:
     if not os.environ.get("QT_QUICK_CONTROLS_STYLE"):
         QQuickStyle.setStyle("org.kde.desktop")
@@ -31,8 +47,7 @@ def main() -> int:
     app.setDesktopFileName("org.kde.kpod")
     app.setWindowIcon(QIcon.fromTheme("audio-headphones"))
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in a terminal quits
-    if os.environ.get("KPOD_DEBUG"):  # e.g. what pychromecast sends to and gets from a device
-        logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(name)s: %(message)s")
+    setup_logging(debug=bool(os.environ.get("KPOD_DEBUG")))
 
     qmlRegisterType(FilterModel, "org.kde.kpod", 1, 0, "FilterModel")
     backend = Backend()

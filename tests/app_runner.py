@@ -78,6 +78,11 @@ STEPS = [
     "root.openPin('playlist', 'p1', 'Faves', '')",
     "root.openSongMenu(pageStack.items[0].filterModel, 0, pageStack.items[0], 10, 10, 'p1')",
     "songMenu.close()",
+    "root.openPinMenu('playlist', 'p1', 'Faves', '', pageStack.items[0], 10, 10)",
+    "pinMenu.close()",
+    "root.deletePlaylist('p1', 'Faves')",
+    "deletePlaylistDialog.close()",
+    "backend.deletePlaylist('p1')",  # closes the open playlist
     "root.showSection(artistsPage)",
 ]
 exec_ = QApplication.exec

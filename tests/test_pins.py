@@ -18,6 +18,13 @@ def test_toggle_and_persist():
     assert PinStore("me@a").pins == []
 
 
+def test_remove():
+    store = PinStore("me@a")
+    store.toggle(ALBUM)
+    assert store.remove("album", "al1") is True and PinStore("me@a").pins == []
+    assert store.remove("album", "al1") is False
+
+
 def test_accounts_are_separate():
     PinStore("me@a").toggle(ALBUM)
     other = PinStore("you@b")

@@ -159,6 +159,9 @@ class FakeSubsonic:
                 songs = self.playlists[q["playlistId"]]["songs"]
                 drop = {int(i) for i in multi.get("songIndexToRemove", [])}
                 songs[:] = [s for i, s in enumerate(songs) if i not in drop] + multi.get("songIdToAdd", [])
+            case "deletePlaylist":
+                if self.playlists.pop(q["id"], None) is None:
+                    return {"status": "failed", "error": {"code": 70, "message": "Playlist not found"}}
             case "star" | "unstar":
                 for kind, param in (("song", "id"), ("album", "albumId"), ("artist", "artistId")):
                     for item_id in multi.get(param, []):

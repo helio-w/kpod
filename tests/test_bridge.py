@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("PySide6.QtCore")
 
 from fake_server import PASSWORD, USER  # noqa: E402
-from kpod.backend import Config, load_config, save_config  # noqa: E402
+from kpod.backend import Config, Pin, load_config, save_config  # noqa: E402
 from kpod.ui.bridge import Backend  # noqa: E402
 
 
@@ -208,6 +208,44 @@ def test_remove_from_playlist(logged_in, server, wait):
     backend.removeFromPlaylist("p1", 1, "s2-1")
     wait(lambda: backend.detailSongs.count == 2)
     assert server.playlists["p1"]["songs"] == ["s2-0", "s2-2"]
+
+
+def test_delete_playlist(stick, logged_in, server, wait):  # stick first: plugged at start
+    from kpod.backend import DeviceStore
+
+    backend = logged_in
+    backend.togglePin("playlist", "p1", "Faves", "")
+    backend.toggleSyncItem("stick-uuid", "playlist", "p1", "Faves", "")
+    backend.toggleSyncItem("stick-uuid", "album", "al1", "Album 1", "al1")
+    unplugged = type(stick)("old-uuid", "Old", "/nowhere", "usb")  # picked it, not plugged in now
+    DeviceStore(f"{USER}@{server.url}").toggle_item(unplugged, Pin("playlist", "p1", "Faves", ""))
+    backend._load_pins()  # the stores as the app would read them
+    backend.loadPlaylistSongs("p1")
+    wait(lambda: backend.detailSongs.count == 3)
+    deleted = []
+    backend.playlistDeleted.connect(deleted.append)
+
+    backend.deletePlaylist("p1")
+    wait(lambda: deleted == ["p1"] and not backend.busy)
+    assert server.playlists == {} and backend.playlists.count == 0 and backend.ownPlaylistIds == []
+    assert backend.pinnedKeys == [] and backend.detailSongs.count == 0
+    assert backend.syncKeys == {"stick-uuid": ["album:al1"]}
+    assert DeviceStore(f"{USER}@{server.url}").settings(unplugged).items == []
+
+
+def test_actions_are_logged(logged_in, server, wait, caplog):
+    backend = logged_in
+    caplog.set_level("INFO", logger="kpod")
+    backend.toggleLike("album", "al2")
+    backend.addToPlaylist("p1", "song", "s1-3")
+    wait(lambda: not backend.busy and len(server.playlists["p1"]["songs"]) == 4)
+    server.failing.add("star")
+    backend.toggleLike("song", "s1-3")
+    wait(lambda: not backend.busy and backend.likedKeys == {"album:al2": True})
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith("kpod")]
+    assert 'Liked album "Album 2"' in lines
+    assert 'Added 1 song of song "Song 3" to playlist "Faves"' in lines
+    assert any(line.startswith('Could not like song "Song 3"') for line in lines)
 
 
 # -- devices & sync --------------------------------------------------------------------

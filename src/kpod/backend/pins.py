@@ -54,6 +54,14 @@ class PinStore:
     def is_pinned(self, kind: str, item_id: str) -> bool:
         return any(p.kind == kind and p.id == item_id for p in self.pins)
 
+    def remove(self, kind: str, item_id: str) -> bool:
+        """Unpin an item if pinned (e.g. a deleted playlist); True if it was."""
+        if not self.is_pinned(kind, item_id):
+            return False
+        self.pins = [p for p in self.pins if not (p.kind == kind and p.id == item_id)]
+        self._save()
+        return True
+
     def toggle(self, pin: Pin) -> bool:
         """Pin or unpin; returns True if the item is now pinned."""
         if self.is_pinned(pin.kind, pin.id):

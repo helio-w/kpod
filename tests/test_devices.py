@@ -78,6 +78,20 @@ def test_toggle_items():
         store.toggle_item(IPOD, Pin("song", "s", "Song", ""))
 
 
+def test_forget_item_on_every_device():
+    playlist = Pin("playlist", "p1", "Faves", "")
+    DeviceStore("you@b").toggle_item(STICK, playlist)  # another account: kept
+    store = DeviceStore("me@a")
+    store.toggle_item(IPOD, playlist)
+    store.toggle_item(STICK, playlist)
+    store.toggle_item(STICK, ALBUM)
+    assert store.forget_item("playlist", "p1") == 2
+    assert DeviceStore("me@a").settings(IPOD).items == []
+    assert DeviceStore("me@a").settings(STICK).items == [ALBUM]
+    assert DeviceStore("you@b").settings(STICK).items == [playlist]
+    assert store.forget_item("playlist", "p1") == 0
+
+
 def test_library_and_parallel():
     store = DeviceStore("me@a")
     settings = store.settings(STICK)

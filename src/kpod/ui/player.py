@@ -1,5 +1,6 @@
 """Audio playback of a PlayQueue of songs, on this computer or a Cast device, exposed to QML."""
 
+import logging
 from collections.abc import Callable
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -11,6 +12,8 @@ from .models import DataclassListModel
 from .outputs import LocalOutput, Output
 
 VOLUME_STEP = 0.01  # of a Cast device's volume, per click of -/+
+
+log = logging.getLogger(__name__)
 
 
 class Player(QObject):
@@ -49,6 +52,9 @@ class Player(QObject):
         out.lost.connect(lambda message: current() and self._on_lost(message))
 
     def _load(self, song: Song | None, start_ms: int = 0, autoplay: bool = True) -> None:
+        if song is not None:
+            log.info('Playing "%s" by %s (%s/%s in the queue, on %s)', song.title, song.artist,
+                     self._queue.index + 1, len(self._queue.items), self._out.name)
         self._out.load(song, start_ms, autoplay)
         self.trackChanged.emit()
 
@@ -121,6 +127,7 @@ class Player(QObject):
     def shuffle(self, on):
         if on == self._queue.shuffle:
             return
+        log.info("Shuffle %s", "on" if on else "off")
         self._queue.shuffle = on
         self._queue_model.set_items(self._queue.items)
         self.shuffleChanged.emit()
@@ -229,6 +236,7 @@ class Player(QObject):
             old.load(None)
         if (song := self._song()) is not None:
             self._out.load(song, position, was_playing and keep_playing)
+        log.info("Output: %s", self._out.name)
         self.outputChanged.emit()
         self.playingChanged.emit()
         self.positionChanged.emit()
@@ -285,8 +293,10 @@ class Player(QObject):
         if not self.hasTrack:
             return
         if self.playing:
+            log.info("Pause")
             self._out.pause()
         else:
+            log.info("Resume")
             self._out.play()
 
     @Slot()

@@ -3,7 +3,7 @@
 Guidance for AI coding agents working on **Kpod**, a small KDE/Kirigami desktop app (Python +
 PySide6 + QML) that browses and plays the music of a Navidrome server (Subsonic API): artists,
 albums, songs and playlists, with multi-library support, likes ("stars") songs, albums and artists,
-edits the user's playlists, and syncs them to removable devices (USB drives and stock-firmware iPods).
+edits and deletes the user's playlists, and syncs them to removable devices (USB drives and stock-firmware iPods).
 
 ## Environment & commands
 
@@ -77,14 +77,22 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   `toggleLike` flips the key at once (undone if the server refuses) and reloads the lists only once
   no like request is in flight: an earlier reload could land last and miss a later change. Icons:
   `rating` / `rating-unrated` (Breeze has no filled heart; Elisa uses these for favourites).
-- Playlist edits (`addToPlaylist`, `addToNewPlaylist`, `removeFromPlaylist`) are offered on the
+- Playlist edits (`addToPlaylist`, `addToNewPlaylist`, `removeFromPlaylist`, `deletePlaylist`) are offered on the
   user's own playlists only (`ownPlaylists`: `owner` = username; others' are read-only on the
   server). Adding skips songs already there; ids go in the URL, so requests are batched
   (`PLAYLIST_BATCH`). Removal is **by position** (`songIndexToRemove`): the song menu passes the
   source row (`FilterModel.sourceRow`, the list may be filtered) and the song id, and
   `remove_from_playlist` re-reads the playlist to check it (falls back to the song's first
   occurrence if the playlist changed elsewhere). After an edit, the playlists and the shown
-  playlist (`_detail_playlist_id`) are reloaded.
+  playlist (`_detail_playlist_id`) are reloaded. Deleting also unpins it and unpicks it on every
+  device of the account, plugged or not (`DeviceStore.forget_item`); `playlistDeleted` closes its
+  pages. A playlist deleted elsewhere makes `getPlaylist` fail with error 70 (`NotFound`), which
+  `expand()` skips: a sync must not abort over it.
+- Logging: user actions (login, library, likes, playlist edits, pins, device picks, sync, playback)
+  are logged at INFO by the bridge and the player on the `kpod` logger, printed on **stdout** by
+  `app.setup_logging()`, as are warnings (every `errorOccurred` message). `KPOD_DEBUG=1` adds
+  DEBUG (e.g. each cast proxy request) and other libraries' logs (pychromecast, on stderr).
+  Never log URLs with credentials (Subsonic URLs carry the token).
 - Runtime files (honour XDG env vars): `$XDG_CONFIG_HOME/kpod/config.json` (url, username),
   `$XDG_CONFIG_HOME/kpod/pins.json` (`{"user@url": [pins]}`), `$XDG_CACHE_HOME/kpod/covers/`.
   Password: keyring service `kpod`, key `username@url` (KWallet through Secret Service).
@@ -179,7 +187,7 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
 - **Cast and firewalls**: control goes out to the device (port 8009), but the device connects back
   to `StreamProxy` to fetch the audio: an incoming connection, dropped by a default-deny firewall
   (the user runs ufw) with no error anywhere. Hence a fixed port (`cast_proxy.PORT`, 45770, random
-  only as a fallback) that a rule can allow (README). The proxy logs each request (`KPOD_DEBUG=1`).
+  only as a fallback) that a rule can allow (README). The proxy logs each request at DEBUG (`KPOD_DEBUG=1`).
 - **pychromecast** (14.x): `play_media` defaults to `stream_type="LIVE"` (not seekable): pass
   `BUFFERED`. A `seek` resumes playback (`resumeState: PLAYBACK_START`), so a seek while paused is
   kept until play. Use `browser.stop_discovery()` (the module function is deprecated).

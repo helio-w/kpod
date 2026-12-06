@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from ..devices import Device, DeviceSettings
 from ..pins import Pin
-from ..subsonic import Song, SubsonicClient
+from ..subsonic import NotFound, Song, SubsonicClient
 from .formats import fingerprint
 from .ipod import has_database, read_state
 from .manifest import Manifest
@@ -32,7 +32,8 @@ def expand(items: list[Pin], client: SubsonicClient,
     """Songs of the selection (deduplicated, in order), and {playlist name: [song ids]}.
 
     With a library ("" = all libraries), all its songs; picked playlists are still
-    written as playlists, other picks are already included.
+    written as playlists, other picks are already included. A picked playlist deleted on the
+    server is skipped: its songs are no longer selected.
     """
     songs: dict[str, Song] = {}
     playlists: dict[str, list[str]] = {}
@@ -43,7 +44,10 @@ def expand(items: list[Pin], client: SubsonicClient,
         items = [i for i in items if i.kind == "playlist"]
     for item in items:
         if item.kind == "playlist":
-            found = client.playlist_songs(item.id)
+            try:
+                found = client.playlist_songs(item.id)
+            except NotFound:
+                continue
             playlists[_unique(item.name, playlists)] = [s.id for s in found]
         elif item.kind == "album":
             found = client.album_songs(item.id)

@@ -51,6 +51,13 @@ Kirigami.ScrollablePage {
             onTriggered: backend.toggleLike(page.pinKind, page.pinId)
         },
         Kirigami.Action {
+            visible: page.pinKind === "playlist" && backend.ownPlaylistIds.includes(page.pinId)
+            text: qsTr("Delete Playlist…")
+            icon.name: "edit-delete"
+            displayHint: Kirigami.DisplayHint.AlwaysHide  // in the overflow menu: destructive
+            onTriggered: applicationWindow().deletePlaylist(page.pinId, page.title)
+        },
+        Kirigami.Action {
             visible: page.pinKind !== ""
             text: page.pinned ? qsTr("Unpin") : qsTr("Pin")
             tooltip: page.pinned ? qsTr("Unpin from sidebar") : qsTr("Pin to sidebar")

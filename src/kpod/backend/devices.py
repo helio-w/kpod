@@ -128,6 +128,9 @@ class DeviceStore:
         self._all.setdefault(self.account, {})[device.id] = {
             "name": device.name, "format": settings.format, "items": [asdict(p) for p in settings.items],
             "library": settings.library, "parallel": settings.parallel}
+        self._write()
+
+    def _write(self) -> None:
         path = _path()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
@@ -146,6 +149,19 @@ class DeviceStore:
             settings.items = [p for p in settings.items if p.key != pin.key]
         self.save(device, settings)
         return picked
+
+    def forget_item(self, kind: str, item_id: str) -> int:
+        """Unpick an item on every device of the account, plugged or not (e.g. a deleted
+        playlist); returns on how many."""
+        count = 0
+        for data in self._all.get(self.account, {}).values():
+            items = data.get("items", [])
+            kept = [p for p in items if not (p.get("kind") == kind and p.get("id") == item_id)]
+            if len(kept) != len(items):
+                data["items"], count = kept, count + 1
+        if count:
+            self._write()
+        return count
 
     def set_format(self, device: Device, fmt: str) -> None:
         if fmt not in formats_for(device.kind):
