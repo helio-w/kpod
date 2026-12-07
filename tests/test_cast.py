@@ -28,11 +28,12 @@ class FakeMediaController:
         self.listeners.append(listener)
 
     answer = {"type": "MEDIA_STATUS"}  # the device's answer to LOAD
+    refused: tuple[str, ...] = ()  # MIME types answered with LOAD_FAILED
 
     def play_media(self, url, mime, callback_function=None, **kwargs):
         self.calls.append(("play_media", url, mime, kwargs))
         self.status.media_session_id = 1
-        callback_function(True, self.answer)
+        callback_function(True, {"type": "LOAD_FAILED"} if mime in self.refused else self.answer)
 
     def __getattr__(self, name):  # play, pause, stop, seek
         if name in ("play", "pause", "stop", "seek"):
@@ -119,6 +120,47 @@ def test_refused_song(output, device, wait):
     output.load(SONG)
     wait(lambda: failed)
     assert failed == ["Fake Speaker: the device refused the song (LOAD_FAILED)"]
+    mc = device.media_controller
+    assert [c[2] for c in mc.calls] == ["audio/flac", "audio/mpeg"]  # tried transcoded, once
+
+
+def test_refused_original_is_transcoded(output, device, server, wait):
+    failed = []
+    output.failed.connect(failed.append)
+    mc = device.media_controller
+    mc.refused = ("audio/flac",)
+    output.load(SONG, 2000)
+    wait(lambda: len(mc.calls) == 2)
+    (_, _, first, _), (_, url, mime, kwargs) = mc.calls
+    assert (first, mime, kwargs["current_time"]) == ("audio/flac", "audio/mpeg", 2.0)
+    with urllib.request.urlopen(url, timeout=5):
+        pass
+    assert {k: server.calls("stream")[-1][k] for k in ("format", "maxBitRate")} == {
+        "format": "mp3", "maxBitRate": "320"}
+    mc.send("PLAYING", url, current_time=0.5)  # the transcoded song's statuses are followed
+    wait(lambda: output.position >= 500)
+    assert output.state == "Playing" and failed == []
+
+
+def test_undecodable_original_is_transcoded(output, device, wait):
+    failed, states = [], []
+    output.failed.connect(failed.append)
+    output.stateChanged.connect(lambda: states.append(output.state))
+    output.load(SONG)
+    mc = device.media_controller
+    wait(lambda: mc.calls)
+    url = mc.calls[0][1]
+    mc.send("PLAYING", url, current_time=0.5)
+    mc.send("IDLE", url, current_time=0.5, idle_reason="ERROR")
+    mc.send("IDLE", url, current_time=0.5, idle_reason="ERROR")  # repeated: still one retry
+    wait(lambda: len(mc.calls) == 2)
+    _, retry, mime, kwargs = mc.calls[1]
+    assert mime == "audio/mpeg" and kwargs["current_time"] == 0.5 and kwargs["autoplay"]
+    assert failed == [] and "Stopped" not in states
+
+    mc.send("IDLE", retry, idle_reason="ERROR")  # transcoded fails too: reported
+    wait(lambda: failed)
+    assert failed == ["Fake Speaker couldn't play this song"] and len(mc.calls) == 2
 
 
 def test_position_ticks_while_playing(output, device, qapp, wait):

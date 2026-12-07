@@ -56,6 +56,7 @@ src/kpod/
     outputs.py    Output interface; LocalOutput (QMediaPlayer)
     cast.py       CastDevices (mDNS discovery), CastOutput (one device, pychromecast)
     mpris.py      MPRIS2 D-Bus service (dbus-python on the GLib main loop Qt also runs on)
+    inhibit.py    SleepInhibitor: no automatic suspend while playing (QtDBus, PowerManagement.Inhibit)
     qml/          Main.qml (window, sidebar, navigation), ListPage.qml (filterable list base),
                   ListItem.qml (shared row style), *Page.qml, DevicePage.qml, PlayerBar.qml,
                   QueuePopup.qml (the queue, opened from the player bar), AddToPlaylistMenu.qml
@@ -113,7 +114,10 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   pychromecast call on one worker thread (blocking, in order) and gets its statuses through queued
   signals; it plays with the Default Media Receiver from a `StreamProxy` bound to the LAN address
   that routes to the device (Navidrome may be unreachable from it, and its URLs carry the token).
-  The device's end of song (`IDLE`/`FINISHED`) makes the Player play the next queue song. Device
+  The device's end of song (`IDLE`/`FINISHED`) makes the Player play the next queue song. Songs go
+  as they are when `cast_stream()` says the device plays them, else transcoded by Navidrome
+  (`TRANSCODE`: MP3 320); an original file the device refuses (`LOAD_FAILED`) or can't decode
+  (`IDLE`/`ERROR`) is loaded again transcoded, once, at the same position. Device
   lost or unreachable: back to this computer, paused. Volume: only a Cast device's (`adjustable`,
   −/+ buttons, `VOLUME_STEP` 1%: a soundbar is loud at a few percent, a slider was too coarse); on
   this computer Kpod stays at full level and the system volume applies (user's choice). Discovery starts in `app.py`; teardown
@@ -128,6 +132,9 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   while playing, not the position (seeking isn't listening). Calls run in order on one worker
   thread; failures are only logged. `Player.shutdown()` waits a little for the last ones. Navidrome
   lists Kpod under Settings → Players by itself (every request carries `c=kpod`).
+- Sleep: while `player.playing` (any output: a Cast device streams through Kpod), `SleepInhibitor`
+  holds an `org.freedesktop.PowerManagement.Inhibit` inhibition (PowerDevil applies it after ~5 s;
+  check with the PolicyAgent's `ActiveInhibitions`). Suspend only: the screen may still turn off.
 - `Backend` polls `find_devices()` every 3 s; sync runs on its own thread (`syncDevice`,
   `cancelSync`), and `Backend.shutdown()` cancels and joins it at exit.
 
@@ -163,6 +170,14 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
   a URL and hit Qt's image cache; API calls use a fresh salt.
 - **dbus-python**: `dbus.service.Object` uses `self._name` internally; don't use that attribute
   name (overwriting the `BusName` reference released the MPRIS name).
+- **QtDBus from PySide6**: Python ints go out as int32, so `UnInhibit(uint32 cookie)` is refused
+  ("No such method"): inhibitions are held on a private bus connection, closed to release them
+  (no Python reference to it may survive `disconnectFromBus`). `QDBusInterface` introspects the
+  service synchronously in its constructor (blocks the GUI; deadlocks a fake service in the same
+  process): send a `QDBusMessage` with `asyncCall`. A `QDBusPendingCallWatcher` parented to an
+  object and `deleteLater()`ed segfaults if the parent goes first: keep it unparented in an attribute.
+  Tests point `inhibit.SERVICE` at a name nobody owns (conftest, app_runner); `test_inhibit.py`
+  registers a fake power manager on the session bus.
 - **libgpod**: structs are declared in `gpod.py` only up to the fields used, from
   `gpod-1.0/gpod/itdb.h`; `test_gpod.py` compiles a C program to check the offsets. Strings set on
   tracks must be `g_strdup`ed (libgpod frees them). Recent iPods (Classic, nano 3G+) need a signed

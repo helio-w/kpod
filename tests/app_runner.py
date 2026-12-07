@@ -18,12 +18,14 @@ from conftest import MemoryKeyring  # noqa: E402
 
 import kpod.ui.app as app  # noqa: E402
 import kpod.ui.bridge  # noqa: E402
+import kpod.ui.inhibit  # noqa: E402
 from kpod.backend import Device  # noqa: E402
 from kpod.ui.cast import CastDevice  # noqa: E402
 
 # A fake USB drive instead of the real /run/media.
 DEVICE = Device("test-device", "Test Stick", os.environ["KPOD_TEST_DEVICE"], "usb")
 kpod.ui.bridge.find_devices = lambda: [DEVICE]
+kpod.ui.inhibit.SERVICE = "org.kpod.Test.NoPowerManagement"  # never keep the computer awake
 
 
 class NoNetworkCastDevices(app.CastDevices):

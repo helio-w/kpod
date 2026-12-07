@@ -4,6 +4,9 @@ pychromecast is blocking and runs its own threads. Here, every call to it goes t
 one worker thread (in order, never on the GUI thread), and its status callbacks, which
 arrive on its socket thread, are passed to the GUI thread with queued signals.
 The device plays from a local proxy (backend.cast_proxy): Navidrome URLs never leave Kpod.
+Songs go as they are when the device should play them (cast_stream), else transcoded by
+Navidrome; if the device still refuses the original file, or fails to decode it, the song is
+loaded again, transcoded.
 """
 
 import logging
@@ -16,7 +19,7 @@ import shiboken6 as Shiboken
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from kpod.backend import Song, SubsonicClient
-from kpod.backend.cast_proxy import StreamProxy, cast_stream, lan_address
+from kpod.backend.cast_proxy import TRANSCODE, StreamProxy, cast_stream, lan_address
 
 from .models import DataclassListModel
 from .outputs import Output
@@ -120,6 +123,7 @@ class CastOutput(Output):
         self._closing = False
         self._song: Song | None = None
         self._url = ""  # content id of the current song on the device
+        self._original = False  # the device got the original file (else Navidrome transcodes)
         self._ended_url = ""
         self._state = "Stopped"
         self._time, self._at = 0.0, time.monotonic()  # last known position (s) and when
@@ -170,11 +174,11 @@ class CastOutput(Output):
         if cast.status:
             self._volume.emit(cast.status.volume_level)
 
-    def _do_load(self, song: Song, start: float, autoplay: bool):
+    def _do_load(self, song: Song, start: float, autoplay: bool, transcode: bool = False):
         client = self._client()
         if self._cast is None or client is None:
             return
-        fmt, kbps, mime = cast_stream(song)
+        fmt, kbps, mime = (*TRANSCODE, "audio/mpeg") if transcode else cast_stream(song)
         url = self._proxy.publish(client.stream_url(song.id, fmt, kbps), mime)
         metadata = {"metadataType": MUSIC_TRACK, "title": song.title, "artist": song.artist,
                     "albumName": song.album, "trackNumber": song.track}
@@ -187,7 +191,7 @@ class CastOutput(Output):
             log.info("cast %s: launching the Default Media Receiver (running: %s)", self.name,
                      self._cast.app_display_name)
             self._cast.start_app(APP_MEDIA_RECEIVER, timeout=CONNECT_TIMEOUT)
-        self._url = url
+        self._url, self._original = url, fmt == "raw"
         answer = WaitResponse(CONNECT_TIMEOUT, "load")
         self._cast.media_controller.play_media(url, mime, current_time=start, autoplay=autoplay,
                                                stream_type="BUFFERED", metadata=metadata,
@@ -195,8 +199,20 @@ class CastOutput(Output):
         answer.wait_response()  # raises on timeout or if the message couldn't be sent
         kind = (answer.response or {}).get("type", "")
         if kind in ("LOAD_FAILED", "LOAD_CANCELLED", "INVALID_REQUEST"):
+            if self._original and kind == "LOAD_FAILED" and self._url == url:
+                self._transcoded(song, start, autoplay, f"refused the original file ({mime})")
+                return
             raise RuntimeError(f"the device refused the song ({kind})")
         log.debug("cast %s: playing %s (%s)", self.name, song.title, mime)
+
+    def _transcoded(self, song: Song, start: float, autoplay: bool, why: str):
+        log.info("cast %s: %s, asking the server for %s", self.name, why, TRANSCODE[0].upper())
+        self._original = False  # once per load
+        self._do_load(song, start, autoplay, transcode=True)
+
+    def _retry(self, song: Song, start: float, autoplay: bool):
+        if not self._url and self._song is song:  # no other song loaded meanwhile
+            self._transcoded(song, start, autoplay, "couldn't play the original file")
 
     def _media_call(self, method: str, *args):
         if self._cast is not None and self._cast.media_controller.status.media_session_id is not None:
@@ -241,6 +257,10 @@ class CastOutput(Output):
         if s.state in ("PLAYING", "BUFFERING", "PAUSED"):
             self._mark(s.current_time)
             self._set_state("Paused" if s.state == "PAUSED" else "Playing")
+        elif s.state == "IDLE" and s.idle_reason == "ERROR" and self._original and self._song is not None:
+            # The device couldn't decode the original file: once per load, try it transcoded.
+            self._original, self._url = False, ""  # ignore the failed load's other statuses
+            self._submit(self._retry, self._song, s.current_time, self._state == "Playing")
         elif s.state == "IDLE":
             self._set_state("Stopped")
             if s.idle_reason == "FINISHED" and self._ended_url != self._url:
@@ -370,9 +390,8 @@ class _MediaListener:
                                              status.current_time or 0.0, status.duration, status.content_id))
 
     def load_media_failed(self, queue_item_id, error_code):
-        if not _alive(self.output):
-            return
-        self.output._error.emit(f"{self.output.name} couldn't load this song (error {error_code})")
+        # Also answers the LOAD request: CastOutput._do_load handles it (transcodes or reports).
+        log.debug("cast %s: load failed (error %s)", self.output.name, error_code)
 
 
 class _ReceiverListener:

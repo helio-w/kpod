@@ -40,6 +40,16 @@ def isolated(tmp_path, monkeypatch):
     keyring.set_keyring(previous)
 
 
+@pytest.fixture(autouse=True)
+def no_sleep_inhibition(monkeypatch):
+    """Never keep the user's computer awake: inhibitions go to a bus name nobody owns."""
+    try:
+        import kpod.ui.inhibit
+    except ImportError:  # no PySide6: backend tests only
+        return
+    monkeypatch.setattr(kpod.ui.inhibit, "SERVICE", "org.kpod.Test.NoPowerManagement")
+
+
 @pytest.fixture
 def wallet() -> MemoryKeyring:
     return keyring.get_keyring()

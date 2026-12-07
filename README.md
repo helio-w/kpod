@@ -5,7 +5,8 @@ artists, albums, songs and playlists, with multi-library support. Plays them (he
 Google Cast device), likes songs, albums and artists, edits and deletes your playlists, and syncs
 them to USB drives and iPods. Navidrome shows what Kpod plays in its Now Playing and counts the
 plays (and scrobbles them to Last.fm/ListenBrainz if set up there). What you do (likes, playlist edits, playback, syncs...) is logged
-on stdout; `KPOD_DEBUG=1` adds debug output.
+on stdout; `KPOD_DEBUG=1` adds debug output. While music plays, the computer doesn't go to
+sleep by itself (the screen can still turn off).
 
 - `src/kpod/backend/` — GUI-agnostic Subsonic API client (stdlib + `keyring`)
 - `src/kpod/ui/` — PySide6 bridge and Kirigami QML UI
@@ -40,6 +41,8 @@ devices of the local network (Chromecast, Cast speakers and soundbars). Pick one
 song carries on there; the player bar, the queue and the media keys control it, and the −/+
 buttons set the device's volume in 1% steps (hold to repeat). Pick "This Computer" to come back.
 On this computer, Kpod plays at full level: use the system volume.
+Files the device can't play (e.g. ALAC, high sample rates, or anything it refuses) are sent as
+MP3, transcoded by Navidrome.
 
 The device fetches the audio from Kpod (a small local server; your Navidrome password never leaves
 Kpod), so it must be on the same network. A soundbar has to be allowed to wake up from the network

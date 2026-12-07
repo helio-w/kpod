@@ -1,7 +1,8 @@
 """Audio playback of a PlayQueue of songs, on this computer or a Cast device, exposed to QML.
 
 What plays is reported to the server (Now Playing, play counts, scrobbles: see
-backend/reporting.py), whatever the output.
+backend/reporting.py), whatever the output, and the computer is kept awake while playing
+(also on a Cast device: it streams through Kpod).
 """
 
 import logging
@@ -12,6 +13,7 @@ from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 from kpod.backend import PlaybackReporter, PlayQueue, Song, SubsonicClient
 
 from . import cast
+from .inhibit import SleepInhibitor
 from .models import DataclassListModel
 from .outputs import LocalOutput, Output
 
@@ -45,6 +47,8 @@ class Player(QObject):
         self._attach(self._local)
         self._reporter = PlaybackReporter(client)
         self.playingChanged.connect(lambda: self._reporter.state(self.playing, self._out.position))
+        self._inhibitor = SleepInhibitor(self)
+        self.playingChanged.connect(lambda: self._inhibitor.set_active(self.playing))
         self._report_timer = QTimer(self, interval=REPORT_TICK,
                                     timeout=lambda: self._reporter.tick(self._out.position))
         self._report_timer.start()
@@ -256,9 +260,10 @@ class Player(QObject):
         self.volumeChanged.emit()
 
     def shutdown(self) -> None:
-        """Stop and release a Cast device (at exit), tell the server playback stopped."""
+        """Stop and release a Cast device (at exit), tell the server playback stopped, allow sleep."""
         self._report_timer.stop()
         self._reporter.shutdown()
+        self._inhibitor.release()
         self._queue.clear()
         if self._out is not self._local:
             self._out.close(wait=True)
