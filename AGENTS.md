@@ -243,7 +243,8 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
 ## Packaging
 
 - `packaging/arch/PKGBUILD` builds `kpod-git` (wheel via `python -m build` with `uv_build`, then
-  `python -m installer`) and runs the tests in `check()`. It clones `KPOD_GIT_URL` if set
+  `python -m installer`), with no `check()`: the test suite is too slow for every build (user's
+  choice; run `uv run pytest` before releasing). It clones `KPOD_GIT_URL` if set
   (e.g. `file://` + local checkout), the public remote otherwise; it only sees committed code.
 - License: AGPL-3.0-or-later (`LICENSE`, `license` in `pyproject.toml` and the PKGBUILD); keep
   them in sync. AGPL is a common license on Arch, so the PKGBUILD doesn't install the text.
