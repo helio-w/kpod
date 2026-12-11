@@ -135,6 +135,7 @@ tests/            pytest: one file per module, plus test_app.py (whole app in a 
 - Sleep: while `player.playing` (any output: a Cast device streams through Kpod), `SleepInhibitor`
   holds an `org.freedesktop.PowerManagement.Inhibit` inhibition (PowerDevil applies it after ~5 s;
   check with the PolicyAgent's `ActiveInhibitions`). Suspend only: the screen may still turn off.
+  Released `RELEASE_DELAY` (10 s) after playback stops: a song change stops it for a moment.
 - `Backend` polls `find_devices()` every 3 s; sync runs on its own thread (`syncDevice`,
   `cancelSync`), and `Backend.shutdown()` cancels and joins it at exit.
 

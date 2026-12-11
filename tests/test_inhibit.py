@@ -1,6 +1,7 @@
 """SleepInhibitor against a fake power manager registered on the session bus."""
 
 import os
+import time
 
 import pytest
 
@@ -23,6 +24,11 @@ class FakePowerManagement(QObject):
     def Inhibit(self, app, reason):
         self.calls.append((app, reason))
         return len(self.calls)
+
+
+@pytest.fixture(autouse=True)
+def short_delay(monkeypatch):
+    monkeypatch.setattr(inhibit, "RELEASE_DELAY", 50)
 
 
 @pytest.fixture
@@ -51,6 +57,23 @@ def test_inhibits_once_and_releases_by_closing_its_connection(power, wait):
     assert QDBusConnection(name).isConnected()
 
     inhibitor.set_active(False)
+    assert inhibitor.held  # not yet: see test_kept_through_a_song_change
+    wait(lambda: not inhibitor.held)
+    assert not QDBusConnection(name).isConnected()
+
+
+def test_kept_through_a_song_change(power, wait, qapp):
+    inhibitor = SleepInhibitor()
+    inhibitor.set_active(True)
+    wait(lambda: inhibitor.held)
+    name = inhibitor._held
+    inhibitor.set_active(False)  # the player stops for a moment between songs
+    inhibitor.set_active(True)
+    for _ in range(10):  # longer than RELEASE_DELAY
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert inhibitor._held == name and len(power.calls) == 1
+    inhibitor.release()
     assert not inhibitor.held and not QDBusConnection(name).isConnected()
 
 
@@ -59,7 +82,7 @@ def test_released_before_the_answer(power, wait, qapp):
     inhibitor.set_active(True)
     inhibitor.set_active(False)  # paused right away
     wait(lambda: power.calls and not inhibitor._asking)
-    assert not inhibitor.held
+    wait(lambda: not inhibitor.held)
 
     inhibitor.set_active(True)
     inhibitor.release()  # at exit, answer still in flight
@@ -87,5 +110,5 @@ def test_player_keeps_the_computer_awake_while_playing(power, server, wait):
     wait(lambda: player.playing and player._inhibitor.held)
     player.pause()
     wait(lambda: not player.playing)
-    assert not player._inhibitor.held
-    player.stop()
+    wait(lambda: not player._inhibitor.held)
+    player.shutdown()  # waits for the last playback reports, before the server goes
