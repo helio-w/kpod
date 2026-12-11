@@ -73,7 +73,7 @@ class LocalOutput(Output):
             return
         self._start_ms = start_ms
         self._player.setSource(QUrl(client.stream_url(song.id)))
-        self._player.play() if autoplay else self._player.pause()
+        self.play() if autoplay else self.pause()
 
     def _on_status(self, status):
         Status = QMediaPlayer.MediaStatus
@@ -83,11 +83,19 @@ class LocalOutput(Output):
         elif status == Status.EndOfMedia:
             self.ended.emit()
 
+    def _sound(self, on: bool) -> None:
+        # A paused QMediaPlayer (FFmpeg backend, Qt 6.12) keeps its PulseAudio/PipeWire stream
+        # running (uncorked, writing silence): Plasma shows Kpod as still playing. Detaching the
+        # audio output closes the stream; the position is kept. (Sleep: see inhibit.py.)
+        self._player.setAudioOutput(self._audio if on else None)
+
     def play(self):
+        self._sound(True)
         self._player.play()
 
     def pause(self):
         self._player.pause()
+        self._sound(False)
 
     def stop(self):
         self._player.stop()

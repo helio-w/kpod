@@ -55,6 +55,20 @@ def test_play_and_transport(player, songs, wait, server):
     assert not player.hasTrack and not player.playing
 
 
+def test_pause_releases_the_audio_stream(player, songs, wait):
+    # A paused QMediaPlayer keeps its audio stream running: Plasma shows Kpod as still playing.
+    media = player._out._player
+    player.playList(songs, 0)
+    wait(lambda: player.playing)
+    assert media.audioOutput() is not None
+    player.togglePlay()
+    wait(lambda: player.playbackStatus == "Paused")
+    assert media.audioOutput() is None
+    player.togglePlay()
+    wait(lambda: player.playing)
+    assert media.audioOutput() is not None
+
+
 def test_auto_advance_then_stop(player, songs, wait):
     player.playList(songs, 1)
     wait(lambda: player.currentId == "s2", timeout=10)
