@@ -5,7 +5,7 @@
 
 pkgname=kpod-git
 _pkgname=kpod
-pkgver=0.7.0.r18.g8818432
+pkgver=0.9.0.r25.g5d77e7f
 pkgrel=1
 pkgdesc="KDE (Kirigami) player for a Navidrome music server, with sync to USB drives and iPods"
 arch=('any')
