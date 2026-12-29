@@ -1,7 +1,7 @@
 """The whole app, in a subprocess: navigation, playback, device sync and a clean exit.
 
 Runs with KDE's Union widget style, which aborted at exit under a
-QGuiApplication (see AGENTS.md); skipped when Union or Kirigami is missing.
+QGuiApplication (see docs/agents.md); skipped when Union or Kirigami is missing.
 """
 
 import os
