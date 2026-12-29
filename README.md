@@ -1,5 +1,7 @@
 # Kpod
 
+**AI DISCLAIMER : This project is an AI playground for me. I'm using it as a test for evaluating llms and harnesses.**
+
 A Kirigami app to browse a [Navidrome](https://www.navidrome.org/) server:
 artists, albums, songs and playlists, with multi-library support. Plays them (here or on a
 Google Cast device), likes songs, albums and artists, edits and deletes your playlists, and syncs
